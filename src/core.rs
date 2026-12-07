@@ -1,0 +1,427 @@
+//! Mode/pointer state machine (split/merge, pins, warps, 2nd-cursor clicks).
+//! Pure: produces `Cmd`s that the Wayland/uinput side executes.
+
+use crate::config::{profile_idx, Config, Profile, MAX_PCT, MIN_PCT};
+use crate::gestures::{Emit, GestureEngine};
+
+const MOVE_LOCK_S: f64 = 0.10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Primary,
+    Secondary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Btn {
+    Left,
+    Right,
+    Middle,
+}
+
+impl Btn {
+    pub fn code(self) -> u32 {
+        match self {
+            Btn::Left => 0x110,
+            Btn::Right => 0x111,
+            Btn::Middle => 0x112,
+        }
+    }
+    pub fn parse(s: &str) -> Option<Btn> {
+        match s {
+            "left" => Some(Btn::Left),
+            "right" => Some(Btn::Right),
+            "middle" => Some(Btn::Middle),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cmd {
+    /// Move the real cursor (layout logical coords).
+    MoveTo(f64, f64),
+    /// Linux button code, pressed.
+    Button(u32, bool),
+    /// Gesture output to inject.
+    Emit(Emit),
+    /// 2nd cursor position (None = hidden).
+    Ghost(Option<(f64, f64)>),
+    /// Ring shockwave at point (split/merge/pin/warp FX).
+    Ring(f64, f64),
+}
+
+/// Rectangles (x, y, w, h) of outputs in logical layout coords.
+pub type Layout = Vec<(f64, f64, f64, f64)>;
+
+pub struct Core {
+    pub split: bool,
+    pub shift: bool,
+    pub p_pri: (f64, f64),
+    pub p_sec: (f64, f64),
+    pin_pri: Option<(f64, f64)>, // "4th cursor"
+    pin_sec: Option<(f64, f64)>, // "3rd cursor"
+    pub has_secondary: bool,
+    engine: GestureEngine,
+    lock_until: f64,
+    lock_anchor: Option<((f64, f64), (f64, f64))>,
+    /// 2nd-cursor click/drag: buttons held + primary pos to restore (None in merged).
+    drag_held: Vec<u32>,
+    drag_restore: Option<(f64, f64)>,
+    drag_active: bool,
+    pub layout: Layout,
+    cfg: Config,
+    buttons_at_ghost: bool,
+    out: Vec<Cmd>,
+}
+
+fn scale(d: i32, pct: i32) -> f64 {
+    if d == 0 {
+        return 0.0;
+    }
+    let p = pct.clamp(MIN_PCT, MAX_PCT) as f64;
+    // Keep sub-pixel precision; upstream rounds with min step 1, we keep fractions.
+    d as f64 * p / 100.0
+}
+
+impl Core {
+    pub fn new(cfg: Config) -> Core {
+        let buttons_at_ghost = cfg.devices.secondary_buttons_at_ghost;
+        Core {
+            split: false,
+            shift: false,
+            p_pri: (0.0, 0.0),
+            p_sec: (0.0, 0.0),
+            pin_pri: None,
+            pin_sec: None,
+            has_secondary: false,
+            engine: GestureEngine::default(),
+            lock_until: 0.0,
+            lock_anchor: None,
+            drag_held: vec![],
+            drag_restore: None,
+            drag_active: false,
+            layout: vec![],
+            cfg,
+            buttons_at_ghost,
+            out: vec![],
+        }
+    }
+
+    pub fn set_config(&mut self, cfg: Config) {
+        self.buttons_at_ghost = cfg.devices.secondary_buttons_at_ghost;
+        self.cfg = cfg;
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    pub fn profile_idx(&self) -> usize {
+        profile_idx(self.split, self.shift)
+    }
+
+    pub fn profile(&self) -> &Profile {
+        &self.cfg.profiles[self.profile_idx()]
+    }
+
+    pub fn take(&mut self) -> Vec<Cmd> {
+        std::mem::take(&mut self.out)
+    }
+
+    pub fn ring_enabled(&self) -> bool {
+        self.profile().ring_animations
+    }
+
+    fn ring(&mut self, p: (f64, f64)) {
+        if self.ring_enabled() {
+            self.out.push(Cmd::Ring(p.0, p.1));
+        }
+    }
+
+    /// Clamp into the output containing `p`, else into the output containing `prev`.
+    pub fn clamp(&self, prev: (f64, f64), p: (f64, f64)) -> (f64, f64) {
+        if self.layout.is_empty() {
+            return p;
+        }
+        let inside = |r: &(f64, f64, f64, f64), q: (f64, f64)| {
+            q.0 >= r.0 && q.0 < r.0 + r.2 && q.1 >= r.1 && q.1 < r.1 + r.3
+        };
+        if self.layout.iter().any(|r| inside(r, p)) {
+            return p;
+        }
+        let r = self
+            .layout
+            .iter()
+            .find(|r| inside(r, prev))
+            .unwrap_or(&self.layout[0]);
+        (p.0.clamp(r.0, r.0 + r.2 - 0.001), p.1.clamp(r.1, r.1 + r.3 - 0.001))
+    }
+
+    pub fn center(&self) -> (f64, f64) {
+        self.layout
+            .first()
+            .map(|r| (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0))
+            .unwrap_or((0.0, 0.0))
+    }
+
+    fn move_pri(&mut self, p: (f64, f64)) {
+        self.p_pri = p;
+        self.out.push(Cmd::MoveTo(p.0, p.1));
+    }
+
+    fn sync_ghost(&mut self) {
+        let g = if self.split && self.has_secondary { Some(self.p_sec) } else { None };
+        self.out.push(Cmd::Ghost(g));
+    }
+
+    fn lock_active(&self, now: f64) -> bool {
+        now < self.lock_until
+    }
+
+    // --- mode changes -------------------------------------------------------
+
+    fn profile_switched(&mut self, now: f64) {
+        let ms = self.profile().profile_gesture_cooldown_ms;
+        self.engine.profile_changed(now, ms);
+    }
+
+    pub fn set_split(&mut self, now: f64, split: bool) {
+        if split == self.split {
+            return;
+        }
+        self.split = split;
+        self.profile_switched(now);
+        if split {
+            self.p_sec = self.p_pri;
+        }
+        self.ring(self.p_pri);
+        self.sync_ghost();
+    }
+
+    pub fn set_shift(&mut self, now: f64, shift: bool) {
+        if shift == self.shift {
+            return;
+        }
+        self.shift = shift;
+        self.profile_switched(now);
+    }
+
+    pub fn warp_first(&mut self, now: f64) {
+        if self.split {
+            let p = self.p_pri;
+            self.move_pri(p);
+            self.p_sec = p;
+            self.set_split(now, false);
+        } else if let Some(p) = self.pin_pri {
+            self.move_pri(p);
+            self.ring(p);
+        }
+    }
+
+    pub fn warp_second(&mut self, now: f64) {
+        if self.split {
+            let p = self.p_sec;
+            self.move_pri(p);
+            self.set_split(now, false);
+        } else if let Some(p) = self.pin_sec {
+            self.move_pri(p);
+            self.ring(p);
+        }
+    }
+
+    pub fn pin_first(&mut self) {
+        self.pin_pri = Some(self.p_pri);
+        self.ring(self.p_pri);
+    }
+
+    pub fn pin_second(&mut self) {
+        let p = if self.split { self.p_sec } else { self.p_pri };
+        self.pin_sec = Some(p);
+        self.ring(p);
+    }
+
+    // --- 2nd-cursor button (upstream "2nd left/right/middle click") ----------
+
+    pub fn second_button(&mut self, code: u32, pressed: bool) {
+        if pressed {
+            if self.drag_held.contains(&code) {
+                return;
+            }
+            if self.drag_held.is_empty() {
+                self.drag_active = true;
+                if self.split && self.has_secondary {
+                    self.drag_restore = Some(self.p_pri);
+                    let s = self.p_sec;
+                    self.move_pri(s);
+                } else {
+                    self.drag_restore = None;
+                }
+            }
+            self.drag_held.push(code);
+            self.out.push(Cmd::Button(code, true));
+        } else {
+            let Some(i) = self.drag_held.iter().position(|c| *c == code) else {
+                return;
+            };
+            self.drag_held.remove(i);
+            self.out.push(Cmd::Button(code, false));
+            if self.drag_held.is_empty() {
+                self.drag_active = false;
+                if let Some(r) = self.drag_restore.take() {
+                    self.move_pri(r);
+                }
+                self.sync_ghost();
+            }
+        }
+    }
+
+    pub fn release_all(&mut self) {
+        for c in std::mem::take(&mut self.drag_held) {
+            self.out.push(Cmd::Button(c, false));
+        }
+        self.drag_active = false;
+        self.drag_restore = None;
+    }
+
+    // --- device input ---------------------------------------------------------
+
+    pub fn on_button(&mut self, role: Role, code: u32, pressed: bool) {
+        if role == Role::Secondary && self.split && self.buttons_at_ghost && self.has_secondary {
+            self.second_button(code, pressed);
+            return;
+        }
+        if self.drag_held.contains(&code) && !pressed {
+            // Released through the other device: finish the ghost drag cleanly.
+            self.second_button(code, false);
+            return;
+        }
+        self.out.push(Cmd::Button(code, pressed));
+    }
+
+    pub fn on_motion(&mut self, now: f64, role: Role, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let is_sec = role == Role::Secondary;
+        if self.has_secondary {
+            let profile = self.cfg.profiles[self.profile_idx()].clone();
+            let o = self.engine.process(now, is_sec, dx, dy, &profile);
+            for e in o.emits {
+                match e {
+                    Emit::SplitMerge => self.set_split(now, !self.split),
+                    Emit::WarpFirst => self.warp_first(now),
+                    Emit::WarpSecond => self.warp_second(now),
+                    other => self.out.push(Cmd::Emit(other)),
+                }
+            }
+            if o.lock {
+                if !self.lock_active(now) {
+                    self.lock_anchor = Some((self.p_pri, self.p_sec));
+                }
+                self.lock_until = self.lock_until.max(now + MOVE_LOCK_S);
+            }
+            if self.lock_active(now) {
+                if let Some((a_pri, a_sec)) = self.lock_anchor {
+                    if a_pri != self.p_pri {
+                        self.move_pri(a_pri);
+                    }
+                    if self.split && a_sec != self.p_sec {
+                        self.p_sec = a_sec;
+                        self.sync_ghost();
+                    }
+                }
+                return;
+            }
+        }
+
+        let p = self.profile();
+        let pct = if is_sec { p.move_secondary_pct } else { p.move_primary_pct };
+        let (fx, fy) = (scale(dx, pct), scale(dy, pct));
+
+        if self.split && self.has_secondary {
+            if is_sec {
+                let n = self.clamp(self.p_sec, (self.p_sec.0 + fx, self.p_sec.1 + fy));
+                self.p_sec = n;
+                if self.drag_active && self.drag_restore.is_some() {
+                    self.move_pri(n);
+                }
+                self.sync_ghost();
+            } else {
+                if self.drag_active && self.drag_restore.is_some() {
+                    return;
+                }
+                let n = self.clamp(self.p_pri, (self.p_pri.0 + fx, self.p_pri.1 + fy));
+                self.move_pri(n);
+            }
+            return;
+        }
+        let n = self.clamp(self.p_pri, (self.p_pri.0 + fx, self.p_pri.1 + fy));
+        self.move_pri(n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core() -> Core {
+        let mut c = Core::new(Config::default());
+        c.layout = vec![(0.0, 0.0, 1000.0, 1000.0), (1000.0, 0.0, 500.0, 500.0)];
+        c.p_pri = (100.0, 100.0);
+        c.has_secondary = true;
+        c
+    }
+
+    #[test]
+    fn merged_secondary_half_speed() {
+        let mut c = core();
+        c.on_motion(1.0, Role::Secondary, 10, 0);
+        assert_eq!(c.p_pri, (105.0, 100.0));
+    }
+
+    #[test]
+    fn clamp_into_gap_stays_on_prev_output() {
+        let c = core();
+        assert_eq!(c.clamp((1200.0, 100.0), (1200.0, 700.0)).0, 1200.0);
+        assert!(c.clamp((1200.0, 100.0), (1200.0, 700.0)).1 < 500.0);
+    }
+
+    #[test]
+    fn split_moves_independently_and_ghost_click_restores() {
+        let mut c = core();
+        c.set_split(1.0, true);
+        c.on_motion(2.0, Role::Secondary, 50, 0);
+        assert_eq!(c.p_pri, (100.0, 100.0));
+        assert_eq!(c.p_sec, (150.0, 100.0));
+        c.take();
+        c.on_button(Role::Secondary, 0x110, true);
+        assert_eq!(c.p_pri, (150.0, 100.0));
+        c.on_motion(3.0, Role::Secondary, 10, 0);
+        assert_eq!(c.p_pri, (160.0, 100.0));
+        c.on_button(Role::Secondary, 0x110, false);
+        assert_eq!(c.p_pri, (100.0, 100.0));
+        let cmds = c.take();
+        assert!(cmds.contains(&Cmd::Button(0x110, true)));
+        assert!(cmds.contains(&Cmd::Button(0x110, false)));
+    }
+
+    #[test]
+    fn warp_second_merges_at_ghost() {
+        let mut c = core();
+        c.set_split(1.0, true);
+        c.on_motion(2.0, Role::Secondary, 50, 50);
+        c.warp_second(3.0);
+        assert!(!c.split);
+        assert_eq!(c.p_pri, (150.0, 150.0));
+    }
+
+    #[test]
+    fn pins_in_merged() {
+        let mut c = core();
+        c.pin_first();
+        c.on_motion(1.0, Role::Primary, 100, 0);
+        c.warp_first(2.0);
+        assert_eq!(c.p_pri, (100.0, 100.0));
+    }
+}

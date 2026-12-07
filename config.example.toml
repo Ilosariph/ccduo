@@ -1,0 +1,81 @@
+# ccduo config — ~/.config/ccduo/config.toml (hot-reloaded on save)
+# Everything is optional; values shown are the defaults (upstream CC-Duo defaults).
+
+[devices]
+# Which mouse drives what. Name substring (case-insensitive) or /dev/input path
+# (by-id links recommended). String or list. Find them with `ccduo list-devices`.
+# primary = "Razer Naga V2 Pro"
+# secondary = "/dev/input/by-id/usb-CharaChorder_CharaChorder_<model>_<serial>-if01-event-mouse"
+# Grab all other mice too and treat them as primary (keeps the tracked cursor in sync).
+grab_other_mice = true
+# In split mode, secondary mouse buttons click at the 2nd cursor (warp, click/drag, warp back).
+secondary_buttons_at_ghost = true
+# Listen to F15–F24 on all keyboards (not grabbed), like upstream's CCOS hotkeys:
+# F15 split/merge, F16 duo shift, F17 warp 1st, F18 warp 2nd, F19 pin 1st, F20 pin 2nd,
+# F21/F22/F23 2nd left/right/middle click (hold to drag).
+fkey_hotkeys = true
+
+[ghost]
+# 2nd cursor uses your XCursor theme, mirrored. Empty/0 = $XCURSOR_THEME / $XCURSOR_SIZE.
+theme = ""
+size = 0
+icon = "default"
+mirror = true
+alpha = 200
+# tint = "#dcebff"
+tint = ""
+
+[actions]
+# Upstream Win+Tab / Win+D. Variants: { niri = '<action json>' }, { keys = "super+d" },
+# { command = "..." }, or "none".
+change_app = { niri = '{"ToggleOverview":{}}' }
+show_desktop = "none"
+# Multiplier for gesture scroll distance.
+scroll_scale = 1.0
+
+# Profiles: merged, split, merged-shift, split-shift (active = split flag + duo shift flag).
+# Per profile: move_primary_pct, move_secondary_pct, scroll_pct, scroll_horizontal_pct,
+# zoom_pct, tab_pct, change_app_pct, gesture_aim_pct, profile_gesture_cooldown_ms,
+# ring_animations, and [profiles.<name>.gestures].
+#
+# Gesture rows are "<secondary direction>-<primary direction>":
+#   north-south south-north east-west west-east north-north south-south west-west east-east
+#   north-east north-west south-east south-west east-north east-south west-north west-south
+# Actions: none scroll-north scroll-south scroll-west scroll-east zoom-in zoom-out
+#   volume-up volume-down tab-right tab-left change-app split-merge warp-first warp-second
+#   show-desktop
+
+[profiles.merged]
+move_primary_pct = 100
+move_secondary_pct = 50
+scroll_pct = 300
+gesture_aim_pct = 150
+
+[profiles.merged.gestures]
+north-south = "split-merge"
+south-north = "change-app"
+north-north = "scroll-north"
+south-south = "scroll-south"
+west-west = "scroll-west"
+east-east = "scroll-east"
+west-east = "zoom-in"
+east-west = "zoom-out"
+east-north = "volume-up"
+east-south = "volume-down"
+west-north = "change-app"
+west-south = "show-desktop"
+south-east = "warp-first"
+south-west = "warp-second"
+north-west = "tab-left"
+north-east = "tab-right"
+
+[profiles.split]
+move_secondary_pct = 100
+gesture_aim_pct = 600
+
+[profiles.split.gestures]
+east-east = "warp-first"
+west-west = "warp-second"
+
+# [profiles.merged-shift] — same defaults as merged
+# [profiles.split-shift]  — all gestures none
