@@ -6,7 +6,9 @@
 # (by-id links recommended). String or list. Find them with `ccduo list-devices`.
 # primary = "Razer Naga V2 Pro"
 # secondary = "/dev/input/by-id/usb-CharaChorder_CharaChorder_<model>_<serial>-if01-event-mouse"
-# Grab all other mice too and treat them as primary (keeps the tracked cursor in sync).
+# Grab all other mice too and treat them as primary (raw deltas, no acceleration).
+# false = leave them to the compositor (keeps libinput/kernel accel like yeetmouse) and only
+# follow their motion. Stays exact only with a flat accel profile at speed 0 in the compositor.
 grab_other_mice = true
 # In split mode, secondary mouse buttons click at the 2nd cursor (warp, click/drag, warp back).
 secondary_buttons_at_ghost = true

@@ -10,6 +10,8 @@ pub const OWN_DEVICE_NAME: &str = "ccduo virtual input";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Mouse(Role),
+    /// Other mouse, not grabbed: the compositor moves the cursor, ccduo only follows it.
+    Follow,
     /// F15–F24 listener, not grabbed.
     Hotkeys,
 }
@@ -101,6 +103,7 @@ pub fn classify(cfg: &Devices, i: &DevInfo) -> Option<Kind> {
         if matches(&cfg.primary, i) || cfg.grab_other_mice {
             return Some(Kind::Mouse(Role::Primary));
         }
+        return Some(Kind::Follow);
     }
     if cfg.fkey_hotkeys && i.has_fkeys {
         return Some(Kind::Hotkeys);
@@ -138,7 +141,7 @@ pub fn read(dev: &mut Device, kind: Kind, batch: &mut Batch) -> std::io::Result<
     for ev in events {
         match (kind, ev.destructure()) {
             (Kind::Hotkeys, EventSummary::Key(_, code, v)) => out.push(Ev::Key(code.0, v)),
-            (Kind::Mouse(_), EventSummary::RelativeAxis(_, code, v)) => match code {
+            (Kind::Mouse(_) | Kind::Follow, EventSummary::RelativeAxis(_, code, v)) => match code {
                 RelativeAxisCode::REL_X => batch.dx += v,
                 RelativeAxisCode::REL_Y => batch.dy += v,
                 RelativeAxisCode::REL_WHEEL => batch.wheel += v,
@@ -157,7 +160,7 @@ pub fn read(dev: &mut Device, kind: Kind, batch: &mut Batch) -> std::io::Result<
                     batch.buttons.push((code.0 as u32, v != 0));
                 }
             }
-            (Kind::Mouse(_), EventSummary::Synchronization(_, code, _))
+            (Kind::Mouse(_) | Kind::Follow, EventSummary::Synchronization(_, code, _))
                 if code == evdev::SynchronizationCode::SYN_REPORT =>
             {
                 out.push(Ev::Frame(std::mem::take(batch)));

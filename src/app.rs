@@ -468,6 +468,8 @@ impl App {
         for ev in evs {
             match (ev, kind) {
                 (Ev::Frame(b), Kind::Mouse(role)) => self.on_frame(role, b),
+                // Moved/clicked natively by the compositor; just keep the position in sync.
+                (Ev::Frame(b), Kind::Follow) => self.core.on_follow(b.dx, b.dy),
                 (Ev::Key(code, v), _) => self.on_hotkey(code, v),
                 _ => {}
             }

@@ -247,8 +247,9 @@ impl Matcher {
 pub struct Devices {
     pub primary: Matcher,
     pub secondary: Matcher,
-    /// Also grab every other pointer (mice only) so they move the shared cursor through ccduo
-    /// instead of desyncing the tracked position.
+    /// Also grab every other mouse so it moves the cursor through ccduo (raw deltas). false =
+    /// leave them to the compositor (keeps its/kernel acceleration) and only follow their
+    /// motion; exact only with a flat compositor accel profile at speed 0.
     pub grab_other_mice: bool,
     /// Secondary mouse buttons click at the 2nd cursor in split mode (upstream: at the primary).
     pub secondary_buttons_at_ghost: bool,

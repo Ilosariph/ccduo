@@ -364,6 +364,20 @@ impl Core {
         self.out.push(Cmd::Button(code, pressed));
     }
 
+    /// An un-grabbed mouse moved the real cursor by (dx, dy) itself (flat accel assumed).
+    pub fn on_follow(&mut self, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let d = (dx as f64, dy as f64);
+        if let Some(r) = self.drag_restore {
+            // Ghost drag owns the real cursor; move where it returns to instead.
+            self.drag_restore = Some(self.clamp(r, (r.0 + d.0, r.1 + d.1)));
+            return;
+        }
+        self.p_pri = self.clamp(self.p_pri, (self.p_pri.0 + d.0, self.p_pri.1 + d.1));
+    }
+
     pub fn on_motion(&mut self, now: f64, role: Role, dx: i32, dy: i32) {
         if dx == 0 && dy == 0 {
             return;
@@ -511,6 +525,17 @@ mod tests {
         assert!(c.take().contains(&Cmd::Button(0x111, true)));
         c.on_button(3.5, Role::Secondary, 0x111, false);
         assert!(c.take().contains(&Cmd::Button(0x111, false)));
+    }
+
+    #[test]
+    fn follow_tracks_without_moving() {
+        let mut c = core();
+        c.take();
+        c.on_follow(30, -20);
+        assert_eq!(c.p_pri, (130.0, 80.0));
+        assert!(c.take().is_empty());
+        c.on_motion(1.0, Role::Primary, 10, 0);
+        assert_eq!(c.take(), vec![Cmd::MoveTo(140.0, 80.0)]);
     }
 
     #[test]

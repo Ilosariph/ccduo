@@ -120,9 +120,12 @@ is unset. Thresholds, accumulators and cooldowns are ported 1:1 from upstream (`
 - north-south also merges in the split profile (upstream: only the warp gestures merge there).
 - Win+Tab and Win+D map to configurable actions: niri IPC, a key combo or a command.
 - The ring/shockwave animations are not implemented yet.
-- Movement uses raw device deltas: compositor pointer acceleration doesn't apply (upstream
-  behaves the same). Pointers that aren't grabbed, like touchpads, desync the tracked position.
-  Run `ccduo ctl resync` after using one.
+- Movement uses raw device deltas: compositor pointer acceleration (and kernel accel like
+  yeetmouse, which a grab bypasses) doesn't apply to grabbed mice (upstream behaves the same).
+  With `grab_other_mice = false`, other mice stay with the compositor, keep their
+  acceleration, and ccduo follows their motion. This is exact with a flat accel profile at
+  speed 0. Touchpads aren't followed and desync the tracked position: run `ccduo ctl resync`
+  after using one.
 
 ## License
 
