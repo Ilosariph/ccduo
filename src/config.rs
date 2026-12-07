@@ -252,6 +252,10 @@ pub struct Devices {
     pub grab_other_mice: bool,
     /// Secondary mouse buttons click at the 2nd cursor in split mode (upstream: at the primary).
     pub secondary_buttons_at_ghost: bool,
+    /// 2nd-cursor click: hold the press back up to this long (ms) so a plain click is sent as
+    /// one batch (warp, press, release, warp back) and the real cursor never visibly jumps.
+    /// Held longer or moved → normal drag. 0 = press immediately.
+    pub ghost_click_hold_ms: u32,
     /// Listen (without grabbing) for F15–F24 on all keyboards, upstream CCOS hotkeys.
     pub fkey_hotkeys: bool,
 }
@@ -263,6 +267,7 @@ impl Default for Devices {
             secondary: Matcher::Unset,
             grab_other_mice: true,
             secondary_buttons_at_ghost: true,
+            ghost_click_hold_ms: 250,
             fkey_hotkeys: true,
         }
     }
@@ -271,9 +276,9 @@ impl Default for Devices {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ghost {
-    /// XCursor theme; empty = $XCURSOR_THEME or "default".
+    /// XCursor theme; empty = niri's `cursor` config, else $XCURSOR_THEME, else "default".
     pub theme: String,
-    /// Cursor size in logical px; 0 = $XCURSOR_SIZE or 24.
+    /// Cursor size in logical px; 0 = niri's `cursor` config, else $XCURSOR_SIZE, else 24.
     pub size: u32,
     /// Cursor image name in theme.
     pub icon: String,
@@ -357,10 +362,9 @@ impl Config {
     pub fn from_file(f: ConfigFile) -> Result<Config> {
         let mut profiles = std::array::from_fn(Profile::default_for_slot);
         for (name, o) in &f.profiles {
-            let idx = PROFILE_NAMES
-                .iter()
-                .position(|n| n == name)
-                .with_context(|| format!("unknown profile '{name}' (expected {PROFILE_NAMES:?})"))?;
+            let idx = PROFILE_NAMES.iter().position(|n| n == name).with_context(|| {
+                format!("unknown profile '{name}' (expected {PROFILE_NAMES:?})")
+            })?;
             profiles[idx].apply(o)?;
         }
         Ok(Config { devices: f.devices, ghost: f.ghost, actions: f.actions, profiles })

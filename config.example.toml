@@ -10,13 +10,17 @@
 grab_other_mice = true
 # In split mode, secondary mouse buttons click at the 2nd cursor (warp, click/drag, warp back).
 secondary_buttons_at_ghost = true
+# A 2nd-cursor click released within this many ms (without moving) is sent in one batch:
+# warp, press, release, warp back → the real cursor doesn't visibly jump. Longer = drag. 0 = off.
+ghost_click_hold_ms = 250
 # Listen to F15–F24 on all keyboards (not grabbed), like upstream's CCOS hotkeys:
 # F15 split/merge, F16 duo shift, F17 warp 1st, F18 warp 2nd, F19 pin 1st, F20 pin 2nd,
 # F21/F22/F23 2nd left/right/middle click (hold to drag).
 fkey_hotkeys = true
 
 [ghost]
-# 2nd cursor uses your XCursor theme, mirrored. Empty/0 = $XCURSOR_THEME / $XCURSOR_SIZE.
+# 2nd cursor uses your XCursor theme, mirrored. Empty/0 = same as niri's `cursor { }` block
+# (niri defaults "default"/24), else $XCURSOR_THEME / $XCURSOR_SIZE.
 theme = ""
 size = 0
 icon = "default"

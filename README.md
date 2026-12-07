@@ -7,7 +7,8 @@ Two mice, two cursors on Wayland. A Rust port of
 
 - **merged**: both mice move one cursor, each at its own speed (2nd mouse 50% by default).
 - **split**: the 2nd mouse drives its own cursor. That cursor is your XCursor theme pointer,
-  mirrored. Its buttons click at the 2nd cursor (warp there, click or drag, warp back).
+  mirrored. Its buttons click at the 2nd cursor (warp there, click or drag, warp back). A quick
+  click is sent as one batch, so the real cursor doesn't visibly jump.
 - **Two-mouse gestures**: move both mice at once to scroll, zoom, change volume, switch tabs,
   open the overview, split/merge or warp. There are 16 direction pairs, each mapped per profile.
 - **Pins and warps**: invisible 3rd/4th cursors (pin 1st/2nd, warp 1st/2nd).
@@ -91,6 +92,8 @@ Keyboards are only listened to, not grabbed, so the F-keys still reach niri and 
 
 ## Gestures
 
+![Default gestures](docs/gestures.gif)
+
 Rows are named `<secondary direction>-<primary direction>`. Defaults (merged and merged-shift):
 
 | Row | Action | Row | Action |
@@ -110,7 +113,9 @@ is unset. Thresholds, accumulators and cooldowns are ported 1:1 from upstream (`
 - Config file + CLI instead of the Win32 settings window and tray icon.
 - Secondary mouse buttons click at the 2nd cursor in split mode. Upstream sends them to the
   primary cursor; set `secondary_buttons_at_ghost = false` for that behaviour.
-- The 2nd cursor uses your cursor theme, mirrored, instead of the bundled image.
+- The 2nd cursor uses your cursor theme, mirrored, instead of the bundled image. Theme and size
+  come from niri's `cursor { }` config (niri default: "default", 24), else `$XCURSOR_THEME` /
+  `$XCURSOR_SIZE`, unless `[ghost] theme/size` are set.
 - Win+Tab and Win+D map to configurable actions: niri IPC, a key combo or a command.
 - The ring/shockwave animations are not implemented yet.
 - Movement uses raw device deltas: compositor pointer acceleration doesn't apply (upstream

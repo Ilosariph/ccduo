@@ -5,6 +5,16 @@ use crate::config::{profile_idx, Config, Profile, MAX_PCT, MIN_PCT};
 use crate::gestures::{Emit, GestureEngine};
 
 const MOVE_LOCK_S: f64 = 0.10;
+/// 2nd-cursor movement (px) that turns a held-back click into a drag.
+const CLICK_SLOP: f64 = 4.0;
+
+/// 2nd-cursor press held back until release (→ atomic click) or hold/move (→ drag).
+#[derive(Debug, Clone, Copy)]
+struct PendingClick {
+    code: u32,
+    at: (f64, f64),
+    deadline: f64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -69,6 +79,7 @@ pub struct Core {
     drag_held: Vec<u32>,
     drag_restore: Option<(f64, f64)>,
     drag_active: bool,
+    pending: Option<PendingClick>,
     pub layout: Layout,
     cfg: Config,
     buttons_at_ghost: bool,
@@ -101,6 +112,7 @@ impl Core {
             drag_held: vec![],
             drag_restore: None,
             drag_active: false,
+            pending: None,
             layout: vec![],
             cfg,
             buttons_at_ghost,
@@ -249,14 +261,26 @@ impl Core {
 
     // --- 2nd-cursor button (upstream "2nd left/right/middle click") ----------
 
-    pub fn second_button(&mut self, code: u32, pressed: bool) {
+    pub fn second_button(&mut self, now: f64, code: u32, pressed: bool) {
+        let at_ghost = self.split && self.has_secondary;
         if pressed {
-            if self.drag_held.contains(&code) {
+            if self.drag_held.contains(&code) || self.pending.is_some_and(|p| p.code == code) {
                 return;
             }
+            // Second button while one is held back → it's a chord/drag after all.
+            self.commit_pending();
             if self.drag_held.is_empty() {
+                let hold = self.cfg.devices.ghost_click_hold_ms;
+                if at_ghost && hold > 0 {
+                    self.pending = Some(PendingClick {
+                        code,
+                        at: self.p_sec,
+                        deadline: now + hold as f64 / 1000.0,
+                    });
+                    return;
+                }
                 self.drag_active = true;
-                if self.split && self.has_secondary {
+                if at_ghost {
                     self.drag_restore = Some(self.p_pri);
                     let s = self.p_sec;
                     self.move_pri(s);
@@ -267,6 +291,16 @@ impl Core {
             self.drag_held.push(code);
             self.out.push(Cmd::Button(code, true));
         } else {
+            if let Some(p) = self.pending.filter(|p| p.code == code) {
+                // Quick click: whole round trip in one batch.
+                self.pending = None;
+                let restore = self.p_pri;
+                self.out.push(Cmd::MoveTo(p.at.0, p.at.1));
+                self.out.push(Cmd::Button(code, true));
+                self.out.push(Cmd::Button(code, false));
+                self.move_pri(restore);
+                return;
+            }
             let Some(i) = self.drag_held.iter().position(|c| *c == code) else {
                 return;
             };
@@ -282,7 +316,30 @@ impl Core {
         }
     }
 
+    /// Turn a held-back 2nd-cursor press into a real press at its press point (→ drag;
+    /// further 2nd-cursor motion moves the real cursor along).
+    fn commit_pending(&mut self) {
+        let Some(p) = self.pending.take() else { return };
+        self.drag_active = true;
+        self.drag_restore = Some(self.p_pri);
+        self.move_pri(p.at);
+        self.drag_held.push(p.code);
+        self.out.push(Cmd::Button(p.code, true));
+    }
+
+    /// Deadline (core time, s) at which `tick` must run, if a click is held back.
+    pub fn pending_deadline(&self) -> Option<f64> {
+        self.pending.map(|p| p.deadline)
+    }
+
+    pub fn tick(&mut self, now: f64) {
+        if self.pending.is_some_and(|p| now >= p.deadline) {
+            self.commit_pending();
+        }
+    }
+
     pub fn release_all(&mut self) {
+        self.pending = None;
         for c in std::mem::take(&mut self.drag_held) {
             self.out.push(Cmd::Button(c, false));
         }
@@ -292,14 +349,15 @@ impl Core {
 
     // --- device input ---------------------------------------------------------
 
-    pub fn on_button(&mut self, role: Role, code: u32, pressed: bool) {
+    pub fn on_button(&mut self, now: f64, role: Role, code: u32, pressed: bool) {
         if role == Role::Secondary && self.split && self.buttons_at_ghost && self.has_secondary {
-            self.second_button(code, pressed);
+            self.second_button(now, code, pressed);
             return;
         }
-        if self.drag_held.contains(&code) && !pressed {
+        let pend = self.pending.is_some_and(|p| p.code == code);
+        if (self.drag_held.contains(&code) || pend) && !pressed {
             // Released through the other device: finish the ghost drag cleanly.
-            self.second_button(code, false);
+            self.second_button(now, code, false);
             return;
         }
         self.out.push(Cmd::Button(code, pressed));
@@ -349,6 +407,9 @@ impl Core {
             if is_sec {
                 let n = self.clamp(self.p_sec, (self.p_sec.0 + fx, self.p_sec.1 + fy));
                 self.p_sec = n;
+                if self.pending.is_some_and(|p| (n.0 - p.at.0).hypot(n.1 - p.at.1) > CLICK_SLOP) {
+                    self.commit_pending();
+                }
                 if self.drag_active && self.drag_restore.is_some() {
                     self.move_pri(n);
                 }
@@ -394,22 +455,61 @@ mod tests {
     }
 
     #[test]
-    fn split_moves_independently_and_ghost_click_restores() {
+    fn split_moves_independently_and_ghost_drag_restores() {
         let mut c = core();
         c.set_split(1.0, true);
         c.on_motion(2.0, Role::Secondary, 50, 0);
         assert_eq!(c.p_pri, (100.0, 100.0));
         assert_eq!(c.p_sec, (150.0, 100.0));
         c.take();
-        c.on_button(Role::Secondary, 0x110, true);
-        assert_eq!(c.p_pri, (150.0, 100.0));
-        c.on_motion(3.0, Role::Secondary, 10, 0);
-        assert_eq!(c.p_pri, (160.0, 100.0));
-        c.on_button(Role::Secondary, 0x110, false);
+        c.on_button(2.0, Role::Secondary, 0x110, true);
+        // Held back: nothing yet.
+        assert!(c.take().is_empty());
         assert_eq!(c.p_pri, (100.0, 100.0));
+        // Moving past the slop starts the drag at the press point.
+        c.on_motion(2.1, Role::Secondary, 20, 0);
+        assert_eq!(c.p_pri, c.p_sec);
         let cmds = c.take();
-        assert!(cmds.contains(&Cmd::Button(0x110, true)));
-        assert!(cmds.contains(&Cmd::Button(0x110, false)));
+        assert_eq!(cmds[0], Cmd::MoveTo(150.0, 100.0));
+        assert_eq!(cmds[1], Cmd::Button(0x110, true));
+        c.on_button(2.2, Role::Secondary, 0x110, false);
+        assert_eq!(c.p_pri, (100.0, 100.0));
+        assert!(c.take().contains(&Cmd::Button(0x110, false)));
+    }
+
+    #[test]
+    fn quick_ghost_click_is_one_batch() {
+        let mut c = core();
+        c.set_split(1.0, true);
+        c.on_motion(2.0, Role::Secondary, 50, 0);
+        c.take();
+        c.on_button(3.0, Role::Secondary, 0x110, true);
+        c.on_motion(3.05, Role::Secondary, 2, 0); // jitter within slop
+        c.tick(3.1);
+        c.on_button(3.1, Role::Secondary, 0x110, false);
+        let cmds: Vec<_> = c.take().into_iter().filter(|c| !matches!(c, Cmd::Ghost(_))).collect();
+        assert_eq!(
+            cmds,
+            vec![
+                Cmd::MoveTo(150.0, 100.0),
+                Cmd::Button(0x110, true),
+                Cmd::Button(0x110, false),
+                Cmd::MoveTo(100.0, 100.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn held_ghost_click_becomes_press_after_deadline() {
+        let mut c = core();
+        c.set_split(1.0, true);
+        c.take();
+        c.on_button(3.0, Role::Secondary, 0x111, true);
+        assert_eq!(c.pending_deadline(), Some(3.25));
+        c.tick(3.3);
+        assert!(c.take().contains(&Cmd::Button(0x111, true)));
+        c.on_button(3.5, Role::Secondary, 0x111, false);
+        assert!(c.take().contains(&Cmd::Button(0x111, false)));
     }
 
     #[test]

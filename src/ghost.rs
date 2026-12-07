@@ -23,16 +23,73 @@ fn parse_tint(s: &str) -> Option<[u8; 3]> {
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 
+/// niri's own cursor settings (`cursor { xcursor-theme ..; xcursor-size .. }`), defaults
+/// "default"/24. niri sets $XCURSOR_* only for processes it spawns, so a systemd service can see
+/// different values than the cursor niri draws.
+fn niri_cursor() -> Option<(Option<String>, Option<u32>)> {
+    std::env::var_os("NIRI_SOCKET")?;
+    let path = std::env::var_os("NIRI_CONFIG").map(std::path::PathBuf::from).or_else(|| {
+        let base =
+            std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config"))
+            })?;
+        Some(base.join("niri/config.kdl"))
+    })?;
+    let (mut theme, mut size) = (None, None);
+    scan_niri(&path, &mut theme, &mut size, 0);
+    Some((Some(theme.unwrap_or_else(|| "default".into())), Some(size.unwrap_or(24))))
+}
+
+fn scan_niri(
+    path: &std::path::Path,
+    theme: &mut Option<String>,
+    size: &mut Option<u32>,
+    depth: u32,
+) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let quoted = |s: &str| s.split('"').nth(1).map(str::to_string);
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with("//") {
+            continue;
+        }
+        let mut words = l.split_whitespace();
+        match words.next() {
+            Some("xcursor-theme") => *theme = quoted(l).or(theme.take()),
+            Some("xcursor-size") => {
+                if let Some(n) =
+                    words.next().and_then(|w| w.trim_end_matches([';', '}']).parse().ok())
+                {
+                    *size = Some(n);
+                }
+            }
+            Some("include") if depth < 8 => {
+                if let Some(inc) = quoted(l) {
+                    let p = path.parent().unwrap_or(std::path::Path::new(".")).join(inc);
+                    scan_niri(&p, theme, size, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Config > compositor (niri) > $XCURSOR_* > "default"/24.
 fn theme_and_size(g: &Ghost) -> (String, u32) {
+    let (n_theme, n_size) = niri_cursor().unwrap_or((None, None));
     let theme = if !g.theme.is_empty() {
         g.theme.clone()
     } else {
-        std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into())
+        n_theme.or_else(|| std::env::var("XCURSOR_THEME").ok()).unwrap_or_else(|| "default".into())
     };
     let size = if g.size > 0 {
         g.size
     } else {
-        std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(24)
+        n_size
+            .or_else(|| std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse().ok()))
+            .unwrap_or(24)
     };
     (theme, size)
 }
@@ -49,7 +106,13 @@ fn load_xcursor(theme: &str, icon: &str, target: u32) -> Option<Raw> {
     let images = xcursor::parser::parse_xcursor(&data)?;
     // Nearest nominal size, first frame of that size.
     let best = images.iter().min_by_key(|i| (i.size as i64 - target as i64).abs())?;
-    log::info!("ghost cursor: {} size {} ({}x{})", path.display(), best.size, best.width, best.height);
+    log::info!(
+        "ghost cursor: {} size {} ({}x{}, wanted {target})",
+        path.display(),
+        best.size,
+        best.width,
+        best.height
+    );
     // xcursor stores ARGB32 little-endian → file bytes are already B,G,R,A.
     Some((best.width, best.height, best.xhot, best.yhot, best.pixels_rgba.clone()))
 }

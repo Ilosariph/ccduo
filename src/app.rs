@@ -19,15 +19,15 @@ use smithay_client_toolkit::{
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
         Capability, SeatHandler, SeatState,
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
     },
     shell::{
+        WaylandSurface,
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
             LayerSurfaceConfigure,
         },
-        WaylandSurface,
     },
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
@@ -38,9 +38,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 use wayland_client::{
+    Connection, Proxy, QueueHandle,
     globals::registry_queue_init,
     protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
-    Connection, Proxy, QueueHandle,
 };
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
@@ -110,6 +110,8 @@ pub struct App {
     devices: HashMap<PathBuf, DevEntry>,
     known: HashSet<PathBuf>,
     handle: LoopHandle<'static, App>,
+    /// Deadline a 2nd-cursor click timer is already scheduled for.
+    click_tick_at: Option<f64>,
     start: Instant,
     config_path: PathBuf,
     config_mtime: Option<SystemTime>,
@@ -198,6 +200,7 @@ pub fn run(config_path: PathBuf) -> Result<()> {
         devices: HashMap::new(),
         known: HashSet::new(),
         handle: handle.clone(),
+        click_tick_at: None,
         start: Instant::now(),
         config_mtime: mtime(&config_path),
         config_path,
@@ -477,7 +480,7 @@ impl App {
         let now = self.now();
         self.core.on_motion(now, role, b.dx, b.dy);
         for (code, pressed) in b.buttons {
-            self.core.on_button(role, code, pressed);
+            self.core.on_button(now, role, code, pressed);
         }
         self.exec();
         if b.wheel != 0 || b.wheel_hi.is_some() {
@@ -503,9 +506,9 @@ impl App {
             KeyCode::KEY_F18 if down => self.core.warp_second(now),
             KeyCode::KEY_F19 if !down => self.core.pin_first(),
             KeyCode::KEY_F20 if !down => self.core.pin_second(),
-            KeyCode::KEY_F21 => self.core.second_button(Btn::Left.code(), down),
-            KeyCode::KEY_F22 => self.core.second_button(Btn::Right.code(), down),
-            KeyCode::KEY_F23 => self.core.second_button(Btn::Middle.code(), down),
+            KeyCode::KEY_F21 => self.core.second_button(now, Btn::Left.code(), down),
+            KeyCode::KEY_F22 => self.core.second_button(now, Btn::Right.code(), down),
+            KeyCode::KEY_F23 => self.core.second_button(now, Btn::Middle.code(), down),
             _ => {}
         }
     }
@@ -555,6 +558,29 @@ impl App {
             }
         }
         self.update_ghost();
+        self.schedule_click_tick();
+    }
+
+    /// Held-back 2nd-cursor click → wake up at its deadline to turn it into a press/drag.
+    fn schedule_click_tick(&mut self) {
+        let Some(d) = self.core.pending_deadline() else {
+            return;
+        };
+        if self.click_tick_at == Some(d) {
+            return;
+        }
+        self.click_tick_at = Some(d);
+        let wait = Duration::from_secs_f64((d - self.now()).max(0.0));
+        let r = self.handle.insert_source(Timer::from_duration(wait), |_, _, app| {
+            app.click_tick_at = None;
+            let now = app.now();
+            app.core.tick(now);
+            app.exec();
+            TimeoutAction::Drop
+        });
+        if let Err(e) = r {
+            log::warn!("click timer: {e}");
+        }
     }
 
     fn emit(&mut self, e: Emit) {
@@ -567,11 +593,9 @@ impl App {
             Emit::VolumeUp => self.inj.tap(KeyCode::KEY_VOLUMEUP),
             Emit::VolumeDown => self.inj.tap(KeyCode::KEY_VOLUMEDOWN),
             Emit::TabRight => self.inj.combo(&[KeyCode::KEY_LEFTCTRL, KeyCode::KEY_TAB]),
-            Emit::TabLeft => self.inj.combo(&[
-                KeyCode::KEY_LEFTCTRL,
-                KeyCode::KEY_LEFTSHIFT,
-                KeyCode::KEY_TAB,
-            ]),
+            Emit::TabLeft => {
+                self.inj.combo(&[KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_TAB])
+            }
             Emit::ChangeApp => {
                 let o = self.core.config().actions.change_app.clone();
                 self.inj.run_output(&o);
@@ -715,12 +739,12 @@ impl App {
                     return "err: button must be left|right|middle".into();
                 };
                 match rest.first().copied() {
-                    Some("down") => self.core.second_button(btn.code(), true),
-                    Some("up") => self.core.second_button(btn.code(), false),
+                    Some("down") => self.core.second_button(now, btn.code(), true),
+                    Some("up") => self.core.second_button(now, btn.code(), false),
                     None => {
-                        self.core.second_button(btn.code(), true);
+                        self.core.second_button(now, btn.code(), true);
                         self.exec();
-                        self.core.second_button(btn.code(), false);
+                        self.core.second_button(now, btn.code(), false);
                     }
                     _ => return "err: expected down|up".into(),
                 }
