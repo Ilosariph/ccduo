@@ -14,6 +14,8 @@ Two mice, two cursors on Wayland. A Rust port of
 - **Pins and warps**: invisible 3rd/4th cursors (pin 1st/2nd, warp 1st/2nd).
 - **Profiles**: merged, split, merged-shift and split-shift. The split flag and the duo-shift
   flag pick the active one.
+- **Ball mode** (CharaChorder trackballs): the 2nd ball scrolls by default; hold its middle
+  button to switch it to moving a cursor and back (`[ball_mode]`, `ccduo ctl ball-mode`).
 - **F15–F24 hotkeys** as upstream (CCOS inputs), plus `ccduo ctl …` for niri binds and scripts.
 
 ## How it works
@@ -64,6 +66,7 @@ ccduo ctl toggle-split | split on|off
 ccduo ctl toggle-shift | shift on|off
 ccduo ctl warp-first | warp-second | pin-first | pin-second
 ccduo ctl second-click left|right|middle [down|up]
+ccduo ctl ball-mode scroll|move|toggle  # CharaChorder 2nd trackball
 ccduo ctl move-to X Y  # move the real cursor (layout coords)
 ccduo ctl resync      # re-learn cursor position (after using an un-grabbed touchpad etc.)
 ccduo ctl reload | status | quit

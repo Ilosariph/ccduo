@@ -2,6 +2,7 @@
 
 mod accel;
 mod app;
+mod ball;
 mod config;
 mod core;
 mod devices;

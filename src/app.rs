@@ -1,6 +1,7 @@
 //! Daemon: Wayland client (virtual pointer, ghost overlay, cursor probe) + evdev + IPC.
 
 use crate::accel;
+use crate::ball;
 use crate::config::{self, Config};
 use crate::core::{Btn, Cmd, Core, Role};
 use crate::devices::{self, Batch, Ev, Kind};
@@ -114,6 +115,10 @@ pub struct App {
     known: HashSet<PathBuf>,
     handle: LoopHandle<'static, App>,
     accel: Option<accel::Curve>,
+    ball_mode: ball::Mode,
+    ball_writer: ball::Writer,
+    /// Secondary middle button held: (press time, toggled already).
+    mid_hold: Option<(f64, bool)>,
     /// Deadline a 2nd-cursor click timer is already scheduled for.
     click_tick_at: Option<f64>,
     start: Instant,
@@ -180,6 +185,7 @@ pub fn run(config_path: PathBuf) -> Result<()> {
         .insert_source(signals, |_, _, app| app.exit = true)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
+    let cfg_ball_default = cfg.ball_mode.default;
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -205,6 +211,9 @@ pub fn run(config_path: PathBuf) -> Result<()> {
         known: HashSet::new(),
         handle: handle.clone(),
         accel: None,
+        ball_mode: cfg_ball_default,
+        ball_writer: ball::Writer::new(),
+        mid_hold: None,
         click_tick_at: None,
         start: Instant::now(),
         config_mtime: mtime(&config_path),
@@ -248,6 +257,7 @@ pub fn run(config_path: PathBuf) -> Result<()> {
     }
     app.core.release_all();
     app.exec();
+    app.restore_ball();
     let _ = conn.flush();
     let _ = std::fs::remove_file(socket_path());
     log::info!("exiting");
@@ -415,7 +425,12 @@ impl App {
                 }
             };
             log::info!("{} \"{}\" → {:?}", path.display(), info.name, kind);
+            let is_sec = kind == Kind::Mouse(Role::Secondary);
             self.devices.insert(path, DevEntry { dev, kind, batch: Batch::default(), token, last_t: 0.0 });
+            if is_sec {
+                // (Re)connected trackball has its flashed keymap again.
+                self.apply_ball();
+            }
         }
         self.update_has_secondary();
     }
@@ -473,7 +488,10 @@ impl App {
         };
         for ev in evs {
             match (ev, kind) {
-                (Ev::Frame(b), Kind::Mouse(role)) => {
+                (Ev::Frame(mut b), Kind::Mouse(role)) => {
+                    if role == Role::Secondary {
+                        self.filter_mid_hold(&mut b);
+                    }
                     let gain = self.accel_gain(path, &b);
                     self.on_frame(role, b, gain);
                 }
@@ -497,6 +515,93 @@ impl App {
             Some(c) if b.dx != 0 || b.dy != 0 => c.gain(b.dx, b.dy, dt_ms),
             _ => (1.0, 1.0),
         }
+    }
+
+    // --- ball mode (secondary trackball scroll ↔ move) ----------------------
+
+    fn ball_job(&self, mode: ball::Mode) -> Option<ball::Job> {
+        let c = &self.core.config().ball_mode;
+        if !c.enabled {
+            return None;
+        }
+        let port = if c.port.is_empty() {
+            let (path, _) =
+                self.devices.iter().find(|(_, d)| d.kind == Kind::Mouse(Role::Secondary))?;
+            match ball::find_port(path) {
+                Some(p) => p,
+                None => {
+                    log::warn!("ball mode: no serial port found for {}", path.display());
+                    return None;
+                }
+            }
+        } else {
+            PathBuf::from(&c.port)
+        };
+        let actions = match mode {
+            ball::Mode::Scroll => &c.scroll_actions,
+            ball::Mode::Move => &c.move_actions,
+        };
+        let writes = c.slots.iter().copied().zip(actions.iter().copied()).collect();
+        Some(ball::Job { port, layer: c.layer.clone(), writes })
+    }
+
+    fn apply_ball(&mut self) {
+        if let Some(job) = self.ball_job(self.ball_mode) {
+            log::info!("ball mode: {:?}", self.ball_mode);
+            self.ball_writer.send(job);
+        }
+    }
+
+    pub fn set_ball(&mut self, mode: ball::Mode) {
+        self.ball_mode = mode;
+        self.apply_ball();
+    }
+
+    /// Back to the move actions (flashed default) when ccduo exits.
+    fn restore_ball(&mut self) {
+        if let Some(job) = self.ball_job(ball::Mode::Move) {
+            ball::Writer::write_now(&job);
+        }
+    }
+
+    /// Long-press middle on the secondary toggles ball mode; a short press stays a click.
+    fn filter_mid_hold(&mut self, b: &mut Batch) {
+        const MID: u32 = 0x112;
+        let c = &self.core.config().ball_mode;
+        if !c.enabled || c.toggle_hold_ms == 0 {
+            return;
+        }
+        let now = self.now();
+        let mut out = Vec::with_capacity(b.buttons.len());
+        for (code, pressed) in b.buttons.drain(..) {
+            if code != MID {
+                out.push((code, pressed));
+                continue;
+            }
+            if pressed {
+                self.mid_hold = Some((now, false));
+                let wait = Duration::from_millis(c.toggle_hold_ms as u64);
+                let r = self.handle.insert_source(Timer::from_duration(wait), move |_, _, app| {
+                    if let Some((t, false)) = app.mid_hold
+                        && t == now
+                    {
+                        app.mid_hold = Some((t, true));
+                        let m = app.ball_mode.toggled();
+                        app.set_ball(m);
+                    }
+                    TimeoutAction::Drop
+                });
+                if let Err(e) = r {
+                    log::warn!("hold timer: {e}");
+                }
+            } else if let Some((_, toggled)) = self.mid_hold.take()
+                && !toggled
+            {
+                out.push((MID, true));
+                out.push((MID, false));
+            }
+        }
+        b.buttons = out;
     }
 
     /// Rebuild the accel curve from config.
@@ -796,12 +901,24 @@ impl App {
                     Err(e) => format!("err: {e:#}"),
                 };
             }
+            ["ball-mode", rest @ ..] => {
+                if !self.core.config().ball_mode.enabled {
+                    return "err: [ball_mode] enabled = false".into();
+                }
+                let m = match rest.first().copied() {
+                    Some("scroll") => ball::Mode::Scroll,
+                    Some("move") => ball::Mode::Move,
+                    None | Some("toggle") => self.ball_mode.toggled(),
+                    _ => return "err: expected scroll|move|toggle".into(),
+                };
+                self.set_ball(m);
+            }
             ["status"] => return self.status(),
             ["quit"] => self.exit = true,
             _ => {
                 return "err: unknown command (toggle-split, split on|off, toggle-shift, \
                         shift on|off, warp-first, warp-second, pin-first, pin-second, \
-                        second-click left|right|middle [down|up], resync, reload, status, quit)"
+                        second-click left|right|middle [down|up], ball-mode scroll|move|toggle, resync, reload, status, quit)"
                     .into()
             }
         }
@@ -823,6 +940,7 @@ impl App {
             "primary": self.core.p_pri,
             "secondary": self.core.p_sec,
             "has_secondary": self.core.has_secondary,
+            "ball_mode": self.core.config().ball_mode.enabled.then_some(self.ball_mode),
             "devices": devs,
             "layout": self.core.layout,
         })

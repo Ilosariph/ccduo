@@ -131,6 +131,7 @@ dependencies = [
  "env_logger",
  "evdev",
  "log",
+ "rustix",
  "serde",
  "serde_json",
  "smithay-client-toolkit",
