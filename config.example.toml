@@ -53,7 +53,8 @@ smoothing = true       # jump: smoothed curve
 # device's serial port (RAM only, never saved to flash; a replug restores your config).
 enabled = false
 default = "scroll"       # on start / reconnect: "scroll" or "move"
-toggle_hold_ms = 400     # hold the secondary's middle button to toggle; 0 = off
+toggle_hold_ms = 400     # hold toggle_button on the secondary to toggle; 0 = off
+toggle_button = "middle" # left|right|middle as the device reports it (not its position)
 port = ""                # empty = serial port of the secondary's USB device
 layer = "A1"
 slots = [3, 4, 5, 6]     # ball directions (CCB S2)

@@ -35,8 +35,10 @@ pub struct Config {
     pub enabled: bool,
     /// Mode set on start / when the trackball (re)connects.
     pub default: Mode,
-    /// Hold the secondary's middle button this long to toggle (0 = off). Shorter = middle click.
+    /// Hold `toggle_button` on the secondary this long to toggle (0 = off). Shorter = click.
     pub toggle_hold_ms: u32,
+    /// "left", "right" or "middle" (what the device reports, not where the button sits).
+    pub toggle_button: String,
     /// Serial port; empty = find the CDC ACM port of the secondary mouse's USB device.
     pub port: String,
     /// Keymap whose ball slots get rewritten.
@@ -54,6 +56,7 @@ impl Default for Config {
             enabled: false,
             default: Mode::Scroll,
             toggle_hold_ms: 400,
+            toggle_button: "middle".into(),
             port: String::new(),
             layer: "A1".into(),
             slots: vec![3, 4, 5, 6],

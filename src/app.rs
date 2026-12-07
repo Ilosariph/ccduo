@@ -566,15 +566,19 @@ impl App {
 
     /// Long-press middle on the secondary toggles ball mode; a short press stays a click.
     fn filter_mid_hold(&mut self, b: &mut Batch) {
-        const MID: u32 = 0x112;
         let c = &self.core.config().ball_mode;
         if !c.enabled || c.toggle_hold_ms == 0 {
             return;
         }
+        let Some(btn) = Btn::parse(&c.toggle_button) else {
+            log::warn!("ball mode: toggle_button must be left|right|middle");
+            return;
+        };
+        let mid = btn.code();
         let now = self.now();
         let mut out = Vec::with_capacity(b.buttons.len());
         for (code, pressed) in b.buttons.drain(..) {
-            if code != MID {
+            if code != mid {
                 out.push((code, pressed));
                 continue;
             }
@@ -597,8 +601,8 @@ impl App {
             } else if let Some((_, toggled)) = self.mid_hold.take()
                 && !toggled
             {
-                out.push((MID, true));
-                out.push((MID, false));
+                out.push((mid, true));
+                out.push((mid, false));
             }
         }
         b.buttons = out;
