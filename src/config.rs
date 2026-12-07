@@ -10,9 +10,86 @@ pub const MAX_PCT: i32 = 500;
 pub const MAX_GESTURE_AIM_PCT: i32 = 250_000;
 pub const MAX_PROFILE_COOLDOWN_MS: i32 = 10_000;
 
+/// Modifier bits for [`Combo`] / modified scroll.
+pub mod mods {
+    pub const CTRL: u8 = 1;
+    pub const SHIFT: u8 = 2;
+    pub const ALT: u8 = 4;
+    pub const SUPER: u8 = 8;
+    pub const ALTGR: u8 = 16;
+    pub const NAMES: [(&str, u8); 5] =
+        [("ctrl", CTRL), ("shift", SHIFT), ("alt", ALT), ("super", SUPER), ("altgr", ALTGR)];
+
+    /// "super" / "ctrl" / "meta" … → bit.
+    pub fn bit(name: &str) -> Option<u8> {
+        Some(match name.to_lowercase().as_str() {
+            "ctrl" | "control" => CTRL,
+            "shift" => SHIFT,
+            "alt" => ALT,
+            "super" | "meta" | "win" | "mod" => SUPER,
+            "altgr" => ALTGR,
+            _ => return None,
+        })
+    }
+
+    pub fn to_string(m: u8) -> String {
+        NAMES.iter().filter(|(_, b)| m & b != 0).map(|(n, _)| format!("{n}+")).collect()
+    }
+}
+
+/// Key combo: modifier bits + one key (evdev code, 0 = modifiers only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Combo {
+    pub mods: u8,
+    pub key: u16,
+}
+
+impl std::str::FromStr for Combo {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Combo> {
+        let mut c = Combo::default();
+        for part in s.split('+').map(str::trim) {
+            if let Some(b) = mods::bit(part) {
+                c.mods |= b;
+            } else if c.key == 0 {
+                let up = part.to_uppercase();
+                let name = if up.starts_with("KEY_") { up } else { format!("KEY_{up}") };
+                c.key = name
+                    .parse::<evdev::KeyCode>()
+                    .map_err(|_| anyhow::anyhow!("unknown key '{part}' in '{s}'"))?
+                    .0;
+            } else {
+                anyhow::bail!("more than one non-modifier key in '{s}'");
+            }
+        }
+        Ok(c)
+    }
+}
+
+impl std::fmt::Display for Combo {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let m = mods::to_string(self.mods);
+        if self.key == 0 {
+            return write!(f, "{}", m.trim_end_matches('+'));
+        }
+        let k = format!("{:?}", evdev::KeyCode::new(self.key));
+        write!(f, "{m}{}", k.trim_start_matches("KEY_").to_lowercase())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dir {
+    North,
+    South,
+    West,
+    East,
+}
+
 /// Gesture action (one per gesture row), names mirror upstream combo items.
+/// Extras: `"keys:super+i"` taps a combo (repeating while the gesture goes on, like tabs) and
+/// `"super+scroll-north"` scrolls with modifiers held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(try_from = "String", into = "String")]
 pub enum Action {
     #[default]
     None,
@@ -31,6 +108,88 @@ pub enum Action {
     WarpFirst,
     WarpSecond,
     ShowDesktop,
+    Keys(Combo),
+    /// Scroll with modifier bits held.
+    ModScroll(Dir, u8),
+}
+
+const ACTION_NAMES: [(&str, Action); 15] = [
+    ("none", Action::None),
+    ("scroll-north", Action::ScrollNorth),
+    ("scroll-south", Action::ScrollSouth),
+    ("scroll-west", Action::ScrollWest),
+    ("scroll-east", Action::ScrollEast),
+    ("zoom-in", Action::ZoomIn),
+    ("zoom-out", Action::ZoomOut),
+    ("volume-up", Action::VolumeUp),
+    ("volume-down", Action::VolumeDown),
+    ("tab-right", Action::TabRight),
+    ("tab-left", Action::TabLeft),
+    ("change-app", Action::ChangeApp),
+    ("split-merge", Action::SplitMerge),
+    ("warp-first", Action::WarpFirst),
+    ("warp-second", Action::WarpSecond),
+];
+
+impl Action {
+    /// Plain scroll direction of this action (with or without modifiers) + modifiers.
+    pub fn scroll(self) -> Option<(Dir, u8)> {
+        Some(match self {
+            Action::ScrollNorth => (Dir::North, 0),
+            Action::ScrollSouth => (Dir::South, 0),
+            Action::ScrollWest => (Dir::West, 0),
+            Action::ScrollEast => (Dir::East, 0),
+            Action::ModScroll(d, m) => (d, m),
+            _ => return None,
+        })
+    }
+}
+
+impl TryFrom<String> for Action {
+    type Error = anyhow::Error;
+    fn try_from(s: String) -> Result<Action> {
+        let t = s.trim();
+        if t == "show-desktop" {
+            return Ok(Action::ShowDesktop);
+        }
+        if let Some((_, a)) = ACTION_NAMES.iter().find(|(n, _)| *n == t) {
+            return Ok(*a);
+        }
+        if let Some(k) = t.strip_prefix("keys:") {
+            return Ok(Action::Keys(k.parse()?));
+        }
+        // "<mods>+scroll-<dir>"
+        let base = t.rsplit_once('+').and_then(|(m, rest)| {
+            let a = ACTION_NAMES.iter().find(|(n, _)| *n == rest)?.1;
+            Some((m, a.scroll()?.0))
+        });
+        if let Some((m, dir)) = base {
+            let mut bits = 0;
+            for p in m.split('+') {
+                bits |= mods::bit(p.trim())
+                    .with_context(|| format!("unknown modifier '{p}' in '{t}'"))?;
+            }
+            return Ok(Action::ModScroll(dir, bits));
+        }
+        anyhow::bail!("unknown gesture action '{t}'")
+    }
+}
+
+impl From<Action> for String {
+    fn from(a: Action) -> String {
+        match a {
+            Action::ShowDesktop => "show-desktop".into(),
+            Action::Keys(c) => format!("keys:{c}"),
+            Action::ModScroll(d, m) => {
+                let base = [Action::ScrollNorth, Action::ScrollSouth, Action::ScrollWest, Action::ScrollEast]
+                    .into_iter()
+                    .find(|x| x.scroll().map(|s| s.0) == Some(d))
+                    .unwrap();
+                format!("{}{}", mods::to_string(m), String::from(base))
+            }
+            a => ACTION_NAMES.iter().find(|(_, x)| *x == a).map(|(n, _)| n.to_string()).unwrap(),
+        }
+    }
 }
 
 /// Gesture rows. Name = secondary direction, then primary direction (upstream labels).
@@ -397,6 +556,20 @@ pub fn default_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_strings() {
+        let a = |s: &str| Action::try_from(s.to_string()).unwrap();
+        assert_eq!(a("scroll-north"), Action::ScrollNorth);
+        assert_eq!(a("show-desktop"), Action::ShowDesktop);
+        assert_eq!(a("super+scroll-south"), Action::ModScroll(Dir::South, mods::SUPER));
+        assert_eq!(a("keys:super+i"), Action::Keys(Combo { mods: mods::SUPER, key: 23 }));
+        for s in ["super+scroll-south", "keys:super+i", "ctrl+shift+scroll-west", "zoom-in"] {
+            assert_eq!(String::from(a(s)), s);
+        }
+        assert!(Action::try_from("keys:super+nope".to_string()).is_err());
+        assert!(Action::try_from("hyper+scroll-north".to_string()).is_err());
+    }
 
     #[test]
     fn defaults_match_upstream() {

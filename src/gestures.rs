@@ -3,7 +3,7 @@
 //! Pure state machine: feed per-device relative deltas with a timestamp, get emitted
 //! outputs plus whether pointer motion should be frozen this packet.
 
-use crate::config::{Action, Gesture, GestureMap, Profile};
+use crate::config::{Action, Combo, Dir, Gesture, GestureMap, Profile};
 
 const SYNC_S: f64 = 0.078;
 const MIN_DY: i32 = 2;
@@ -37,6 +37,10 @@ pub enum Emit {
     SplitMerge,
     WarpFirst,
     WarpSecond,
+    /// Wheel with modifiers held: (v120, horizontal, modifier bits).
+    ModWheel(i32, bool, u8),
+    /// Key combo tap.
+    Keys(Combo),
 }
 
 #[derive(Default, Debug, Clone)]
@@ -81,6 +85,11 @@ pub struct GestureEngine {
     acc_tab_l: f64,
     acc_app: f64,
     acc_desktop: f64,
+    /// Per gesture row, for `Action::Keys`.
+    acc_keys: [f64; 16],
+    /// Modifiers of the scroll currently fed into acc_v / acc_h.
+    v_mods: u8,
+    h_mods: u8,
     split_cooldown_until: f64,
     warp_cooldown_until: f64,
     suppress_until: f64,
@@ -153,31 +162,45 @@ impl GestureEngine {
             tab_l: bool,
             app: bool,
             desktop: bool,
+            keys: [bool; 16],
         }
         let mut used = Used::default();
         let mut emits = Vec::new();
 
-        let mut apply = |s: &mut Self, action: Action, mag: f64, emits: &mut Vec<Emit>| {
+        let mut apply = |s: &mut Self, gest: Gesture, mag: f64, emits: &mut Vec<Emit>| {
+            let action = act(gest);
             if !gestures_ok || action == Action::None || mag <= 0.0 {
                 return;
             }
+            if let Some((dir, m)) = action.scroll() {
+                let (acc, mods, gain, sign) = match dir {
+                    Dir::North => (&mut s.acc_v, &mut s.v_mods, gain_v, -1.0),
+                    Dir::South => (&mut s.acc_v, &mut s.v_mods, gain_v, 1.0),
+                    Dir::West => (&mut s.acc_h, &mut s.h_mods, gain_h, -1.0),
+                    Dir::East => (&mut s.acc_h, &mut s.h_mods, gain_h, 1.0),
+                };
+                if *mods != m {
+                    *acc = 0.0;
+                    *mods = m;
+                }
+                *acc += sign * mag * gain;
+                match dir {
+                    Dir::North | Dir::South => used.v = true,
+                    Dir::West | Dir::East => used.h = true,
+                }
+                return;
+            }
             match action {
-                Action::None => {}
-                Action::ScrollNorth => {
-                    s.acc_v -= mag * gain_v;
-                    used.v = true;
-                }
-                Action::ScrollSouth => {
-                    s.acc_v += mag * gain_v;
-                    used.v = true;
-                }
-                Action::ScrollWest => {
-                    s.acc_h -= mag * gain_h;
-                    used.h = true;
-                }
-                Action::ScrollEast => {
-                    s.acc_h += mag * gain_h;
-                    used.h = true;
+                Action::None
+                | Action::ScrollNorth
+                | Action::ScrollSouth
+                | Action::ScrollWest
+                | Action::ScrollEast
+                | Action::ModScroll(..) => {}
+                Action::Keys(_) => {
+                    let i = gest.index();
+                    s.acc_keys[i] = (s.acc_keys[i] + mag * gain_tab).clamp(0.0, ACCUM_CAP);
+                    used.keys[i] = true;
                 }
                 Action::ZoomIn => {
                     s.acc_zi = (s.acc_zi + mag * gain_z).clamp(0.0, ACCUM_CAP);
@@ -234,31 +257,31 @@ impl GestureEngine {
 
         if vertical_dom && v_time && v_ok {
             if pdy < 0 && sdy < 0 {
-                apply(self, act(Gesture::NorthNorth), mag_v, &mut emits);
+                apply(self, Gesture::NorthNorth, mag_v, &mut emits);
             }
             if pdy > 0 && sdy > 0 {
-                apply(self, act(Gesture::SouthSouth), mag_v, &mut emits);
+                apply(self, Gesture::SouthSouth, mag_v, &mut emits);
             }
             if sdy < 0 && pdy > 0 && aim_v(sdy, sdx) && aim_v(pdy, pdx) {
-                apply(self, act(Gesture::NorthSouth), mag_v, &mut emits);
+                apply(self, Gesture::NorthSouth, mag_v, &mut emits);
             }
             if sdy > 0 && pdy < 0 && aim_v(sdy, sdx) && aim_v(pdy, pdx) {
-                apply(self, act(Gesture::SouthNorth), mag_v, &mut emits);
+                apply(self, Gesture::SouthNorth, mag_v, &mut emits);
             }
         }
 
         if horizontal_dom {
             if h_time && h_ok && pdx < 0 && sdx < 0 {
-                apply(self, act(Gesture::WestWest), mag_h, &mut emits);
+                apply(self, Gesture::WestWest, mag_h, &mut emits);
             }
             if h_time && h_ok && pdx > 0 && sdx > 0 {
-                apply(self, act(Gesture::EastEast), mag_h, &mut emits);
+                apply(self, Gesture::EastEast, mag_h, &mut emits);
             }
             if zi_synced {
-                apply(self, act(Gesture::WestEast), mag_h, &mut emits);
+                apply(self, Gesture::WestEast, mag_h, &mut emits);
             }
             if zo_synced {
-                apply(self, act(Gesture::EastWest), mag_h, &mut emits);
+                apply(self, Gesture::EastWest, mag_h, &mut emits);
             }
         }
 
@@ -277,7 +300,7 @@ impl GestureEngine {
                 (false, true) => Gesture::SouthEast,
                 (false, false) => Gesture::SouthWest,
             };
-            apply(self, act(gest), mag, &mut emits);
+            apply(self, gest, mag, &mut emits);
         }
         // Secondary horizontal + primary vertical.
         let epn_time = now - self.h.sec_t <= SYNC_S && now - self.v.pri_t <= SYNC_S;
@@ -294,7 +317,7 @@ impl GestureEngine {
                 (false, true) => Gesture::WestNorth,
                 (false, false) => Gesture::WestSouth,
             };
-            apply(self, act(gest), mag, &mut emits);
+            apply(self, gest, mag, &mut emits);
         }
 
         // Decay accumulators on dominant-axis packets that did not feed them.
@@ -313,6 +336,9 @@ impl GestureEngine {
         decay(&mut self.acc_tab_l, used.tab_l);
         decay(&mut self.acc_app, used.app);
         decay(&mut self.acc_desktop, used.desktop);
+        for (acc, u) in self.acc_keys.iter_mut().zip(used.keys) {
+            decay(acc, u);
+        }
 
         self.acc_v = self.acc_v.clamp(-ACCUM_CAP, ACCUM_CAP);
         self.acc_h = self.acc_h.clamp(-ACCUM_CAP, ACCUM_CAP);
@@ -330,7 +356,8 @@ impl GestureEngine {
             || used.tab_r
             || used.tab_l
             || used.app
-            || used.desktop;
+            || used.desktop
+            || used.keys.iter().any(|u| *u);
 
         // Zoom injecting this pass → drop plain vertical scroll.
         if self.acc_zi >= WHEEL_CHUNK || self.acc_zo >= WHEEL_CHUNK {
@@ -343,10 +370,10 @@ impl GestureEngine {
         let mut burst = 0;
         while burst < WHEEL_MAX_BURST && self.acc_h.abs() >= WHEEL_CHUNK {
             if self.acc_h < 0.0 {
-                emits.push(Emit::HWheel(-chunk));
+                emits.push(wheel(-chunk, true, self.h_mods));
                 self.acc_h += WHEEL_CHUNK;
             } else {
-                emits.push(Emit::HWheel(chunk));
+                emits.push(wheel(chunk, true, self.h_mods));
                 self.acc_h -= WHEEL_CHUNK;
             }
             burst += 1;
@@ -378,6 +405,20 @@ impl GestureEngine {
             }
         }
 
+        for (i, acc) in self.acc_keys.iter_mut().enumerate() {
+            let Action::Keys(c) = g[i] else {
+                *acc = 0.0;
+                continue;
+            };
+            let mut burst = 0;
+            while burst < TAB_MAX_BURST && *acc >= TAB_CHUNK {
+                emits.push(Emit::Keys(c));
+                *acc -= TAB_CHUNK;
+                burst += 1;
+                injected = true;
+            }
+        }
+
         let mut burst = 0;
         while burst < VOLUME_MAX_BURST && self.acc_vol.abs() >= VOLUME_CHUNK {
             if self.acc_vol > 0.0 {
@@ -394,10 +435,10 @@ impl GestureEngine {
         let mut burst = 0;
         while burst < WHEEL_MAX_BURST && self.acc_v.abs() >= WHEEL_CHUNK {
             if self.acc_v < 0.0 {
-                emits.push(Emit::Wheel(chunk)); // north → wheel up
+                emits.push(wheel(chunk, false, self.v_mods)); // north → wheel up
                 self.acc_v += WHEEL_CHUNK;
             } else {
-                emits.push(Emit::Wheel(-chunk));
+                emits.push(wheel(-chunk, false, self.v_mods));
                 self.acc_v -= WHEEL_CHUNK;
             }
             burst += 1;
@@ -405,6 +446,14 @@ impl GestureEngine {
         }
 
         Outcome { emits, lock: injected || feeding }
+    }
+}
+
+fn wheel(v: i32, horizontal: bool, mods: u8) -> Emit {
+    match (mods, horizontal) {
+        (0, false) => Emit::Wheel(v),
+        (0, true) => Emit::HWheel(v),
+        (m, h) => Emit::ModWheel(v, h, m),
     }
 }
 

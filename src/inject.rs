@@ -1,6 +1,6 @@
 //! Key / wheel injection through one uinput device, plus niri IPC and shell actions.
 
-use crate::config::Output;
+use crate::config::{mods, Combo, Output};
 use crate::devices::OWN_DEVICE_NAME;
 use anyhow::{bail, Context, Result};
 use evdev::uinput::VirtualDevice;
@@ -123,6 +123,41 @@ impl Injector {
         }
         for k in keys.iter().rev() {
             self.emit(&[key(*k, 0)]);
+        }
+    }
+
+    fn mod_keys(m: u8) -> Vec<KeyCode> {
+        [
+            (mods::CTRL, KeyCode::KEY_LEFTCTRL),
+            (mods::SHIFT, KeyCode::KEY_LEFTSHIFT),
+            (mods::ALT, KeyCode::KEY_LEFTALT),
+            (mods::SUPER, KeyCode::KEY_LEFTMETA),
+            (mods::ALTGR, KeyCode::KEY_RIGHTALT),
+        ]
+        .into_iter()
+        .filter(|(b, _)| m & b != 0)
+        .map(|(_, k)| k)
+        .collect()
+    }
+
+    /// Tap a combo (modifiers held around the key).
+    pub fn keys(&mut self, c: Combo) {
+        let mut k = Self::mod_keys(c.mods);
+        if c.key != 0 {
+            k.push(KeyCode::new(c.key));
+        }
+        self.combo(&k);
+    }
+
+    /// Wheel with modifiers held.
+    pub fn mod_wheel(&mut self, m: u8, horizontal: bool, v120: i32) {
+        let k = Self::mod_keys(m);
+        for c in &k {
+            self.emit(&[key(*c, 1)]);
+        }
+        self.wheel(horizontal, v120);
+        for c in k.iter().rev() {
+            self.emit(&[key(*c, 0)]);
         }
     }
 

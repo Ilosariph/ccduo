@@ -66,6 +66,8 @@ scroll_scale = 1.0
 # Actions: none scroll-north scroll-south scroll-west scroll-east zoom-in zoom-out
 #   volume-up volume-down tab-right tab-left change-app split-merge warp-first warp-second
 #   show-desktop
+#   Plus: "keys:super+i" (tap a combo, repeats while the gesture goes on, like tab switching)
+#   and modifiers before a scroll action, e.g. "super+scroll-north".
 
 [profiles.merged]
 move_primary_pct = 100

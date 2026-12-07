@@ -624,6 +624,8 @@ impl App {
         match e {
             Emit::Wheel(v) => self.inj.wheel(false, sc(v)),
             Emit::HWheel(v) => self.inj.wheel(true, sc(v)),
+            Emit::ModWheel(v, h, m) => self.inj.mod_wheel(m, h, sc(v)),
+            Emit::Keys(c) => self.inj.keys(c),
             Emit::Zoom(v) => self.inj.zoom(v),
             Emit::VolumeUp => self.inj.tap(KeyCode::KEY_VOLUMEUP),
             Emit::VolumeDown => self.inj.tap(KeyCode::KEY_VOLUMEDOWN),
