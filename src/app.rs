@@ -433,7 +433,7 @@ impl App {
             self.devices.insert(path, DevEntry { dev, kind, batch: Batch::default(), token, last_t: 0.0 });
             if is_sec {
                 // (Re)connected trackball has its flashed keymap again.
-                self.apply_ball();
+                self.apply_ball_fresh(true);
             }
         }
         self.update_has_secondary();
@@ -545,12 +545,18 @@ impl App {
             ball::Mode::Scroll => &c.scroll_actions,
             ball::Mode::Move => &c.move_actions,
         };
-        let writes = c.slots.iter().copied().zip(actions.iter().copied()).collect();
-        Some(ball::Job { port, layer: c.layer.clone(), writes })
+        let writes =
+            c.remap.iter().copied().chain(c.slots.iter().copied().zip(actions.iter().copied())).collect();
+        Some(ball::Job { port, layer: c.layer.clone(), writes, fresh: false })
     }
 
     fn apply_ball(&mut self) {
-        if let Some(job) = self.ball_job(self.ball_mode) {
+        self.apply_ball_fresh(false);
+    }
+
+    fn apply_ball_fresh(&mut self, fresh: bool) {
+        if let Some(mut job) = self.ball_job(self.ball_mode) {
+            job.fresh = fresh;
             log::info!("ball mode: {:?}", self.ball_mode);
             self.ball_writer.send(job);
         }
@@ -563,9 +569,7 @@ impl App {
 
     /// Back to the move actions (flashed default) when ccduo exits.
     fn restore_ball(&mut self) {
-        if let Some(job) = self.ball_job(ball::Mode::Move) {
-            ball::Writer::write_now(&job);
-        }
+        self.ball_writer.restore();
     }
 
     /// Long-press middle on the secondary toggles ball mode; a short press stays a click.

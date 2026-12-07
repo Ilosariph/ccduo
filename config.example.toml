@@ -51,6 +51,7 @@ smoothing = true       # jump: smoothed curve
 # CharaChorder trackball as secondary: switch it between scrolling and moving from the PC.
 # CCOS has no layer command, so ccduo rewrites the ball-direction slots of one keymap over the
 # device's serial port (RAM only, never saved to flash; a replug restores your config).
+# Changed slots are read first and put back when ccduo exits.
 enabled = false
 default = "scroll"       # on start / reconnect: "scroll" or "move"
 toggle_hold_ms = 400     # hold toggle_button on the secondary to toggle; 0 = off
@@ -58,6 +59,9 @@ toggle_button = "middle" # left|right|middle as the device reports it (not its p
 port = ""                # empty = serial port of the secondary's USB device
 layer = "A1"
 slots = [3, 4, 5, 6]     # ball directions (CCB S2)
+# Extra [slot, action] writes while enabled. E.g. a button with a device-internal function
+# (invisible to the PC) → middle click so it can be the toggle: remap = [[2, 564]]
+remap = []
 move_actions = [565, 566, 568, 567]
 scroll_actions = [569, 570, 572, 571]
 

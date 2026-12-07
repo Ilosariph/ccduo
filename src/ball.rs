@@ -6,7 +6,9 @@
 //! of one layer to scroll or move actions.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -45,6 +47,9 @@ pub struct Config {
     pub layer: String,
     /// Ball-direction slot indices in that keymap.
     pub slots: Vec<u32>,
+    /// Extra (slot, action) writes while enabled, e.g. `[[2, 564]]` to make a button that
+    /// only has a device-internal function send middle click so ccduo can see it.
+    pub remap: Vec<(u32, u32)>,
     /// Actions per slot for moving / scrolling (CCB S2: 565–568 move, 569–572 scroll).
     pub move_actions: Vec<u32>,
     pub scroll_actions: Vec<u32>,
@@ -60,6 +65,7 @@ impl Default for Config {
             port: String::new(),
             layer: "A1".into(),
             slots: vec![3, 4, 5, 6],
+            remap: vec![],
             move_actions: vec![565, 566, 568, 567],
             scroll_actions: vec![569, 570, 572, 571],
         }
@@ -95,61 +101,111 @@ pub struct Job {
     pub port: PathBuf,
     pub layer: String,
     pub writes: Vec<(u32, u32)>,
+    /// Device (re)connected: its RAM keymap is the flashed one again, re-read originals.
+    pub fresh: bool,
 }
 
+type Originals = Arc<Mutex<HashMap<(PathBuf, String, u32), u32>>>;
+
 /// Background writer: serial I/O never blocks the event loop; only the newest job matters.
+/// Remembers each slot's value before ccduo first touched it, to restore on exit.
 pub struct Writer {
     tx: mpsc::Sender<Job>,
+    originals: Originals,
 }
 
 impl Writer {
     pub fn new() -> Writer {
         let (tx, rx) = mpsc::channel::<Job>();
+        let originals = Originals::default();
+        let orig = originals.clone();
         std::thread::spawn(move || {
             while let Ok(mut job) = rx.recv() {
                 while let Ok(newer) = rx.try_recv() {
-                    job = newer;
+                    job.fresh |= newer.fresh;
+                    job = Job { fresh: job.fresh, ..newer };
                 }
-                if let Err(e) = write_slots(&job) {
+                if let Err(e) = apply(&job, &orig) {
                     log::warn!("ball mode: {}: {e:#}", job.port.display());
                 }
             }
         });
-        Writer { tx }
+        Writer { tx, originals }
     }
 
     pub fn send(&self, job: Job) {
         let _ = self.tx.send(job);
     }
 
-    /// Synchronous write (used on exit).
-    pub fn write_now(job: &Job) {
-        if let Err(e) = write_slots(job) {
-            log::warn!("ball mode: {}: {e:#}", job.port.display());
+    /// Put back every slot ccduo changed (synchronous; used on exit).
+    pub fn restore(&self) {
+        let map = std::mem::take(&mut *self.originals.lock().unwrap());
+        let mut by_port: HashMap<(PathBuf, String), Vec<(u32, u32)>> = HashMap::new();
+        for ((port, layer, slot), v) in map {
+            by_port.entry((port, layer)).or_default().push((slot, v));
+        }
+        for ((port, layer), mut writes) in by_port {
+            writes.sort();
+            let r = Port::open(&port).and_then(|mut p| {
+                for (slot, v) in &writes {
+                    p.set(&layer, *slot, *v)?;
+                }
+                Ok(())
+            });
+            match r {
+                Ok(()) => log::info!("ball mode: restored {writes:?} on {}", port.display()),
+                Err(e) => log::warn!("ball mode: restore {}: {e:#}", port.display()),
+            }
         }
     }
 }
 
-fn write_slots(job: &Job) -> anyhow::Result<()> {
-    use anyhow::{bail, Context};
-    use std::io::{Read, Write};
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc_flags())
-        .open(&job.port)
-        .context("open")?;
-    set_raw(&f)?;
-    let mut buf = Vec::new();
+fn apply(job: &Job, originals: &Originals) -> anyhow::Result<()> {
+    let mut p = Port::open(&job.port)?;
+    {
+        let mut o = originals.lock().unwrap();
+        if job.fresh {
+            o.retain(|(port, _, _), _| port != &job.port);
+        }
+        for (slot, _) in &job.writes {
+            let key = (job.port.clone(), job.layer.clone(), *slot);
+            if let std::collections::hash_map::Entry::Vacant(e) = o.entry(key) {
+                e.insert(p.get(&job.layer, *slot)?);
+            }
+        }
+    }
     for (slot, action) in &job.writes {
-        let cmd = format!("VAR B4 {} {slot} {action}", job.layer);
-        f.write_all(format!("{cmd}\r\n").as_bytes())?;
-        buf.clear();
+        p.set(&job.layer, *slot, *action)?;
+    }
+    log::info!("ball mode: wrote {:?} to {} {}", job.writes, job.port.display(), job.layer);
+    Ok(())
+}
+
+struct Port(std::fs::File);
+
+impl Port {
+    fn open(path: &Path) -> anyhow::Result<Port> {
+        use anyhow::Context;
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc_flags())
+            .open(path)
+            .context("open")?;
+        set_raw(&f)?;
+        Ok(Port(f))
+    }
+
+    /// Send a command, return the reply line; success replies echo it and end in " 0".
+    fn cmd(&mut self, cmd: &str) -> anyhow::Result<String> {
+        use std::io::{Read, Write};
+        self.0.write_all(format!("{cmd}\r\n").as_bytes())?;
+        let mut buf = Vec::new();
         let t = Instant::now();
         while !buf.ends_with(b"\n") && t.elapsed() < Duration::from_millis(500) {
             let mut b = [0u8; 256];
-            match f.read(&mut b) {
+            match self.0.read(&mut b) {
                 Ok(n) => buf.extend_from_slice(&b[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(2))
@@ -157,15 +213,26 @@ fn write_slots(job: &Job) -> anyhow::Result<()> {
                 Err(e) => return Err(e.into()),
             }
         }
-        let reply = String::from_utf8_lossy(&buf);
-        let reply = reply.trim();
-        // Success replies echo the command and end in " 0".
-        if !reply.starts_with(&cmd) || !reply.ends_with(" 0") {
-            bail!("'{cmd}' → '{reply}'");
+        let reply = String::from_utf8_lossy(&buf).trim().to_string();
+        if !reply.starts_with(cmd) || !reply.ends_with(" 0") {
+            anyhow::bail!("'{cmd}' → '{reply}'");
         }
+        Ok(reply)
     }
-    log::info!("ball mode: wrote {:?} to {} {}", job.writes, job.port.display(), job.layer);
-    Ok(())
+
+    fn get(&mut self, layer: &str, slot: u32) -> anyhow::Result<u32> {
+        let cmd = format!("VAR B3 {layer} {slot}");
+        let r = self.cmd(&cmd)?;
+        // "VAR B3 A1 3 565 0"
+        r.split_whitespace()
+            .nth(4)
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| anyhow::anyhow!("'{cmd}' → '{r}'"))
+    }
+
+    fn set(&mut self, layer: &str, slot: u32, action: u32) -> anyhow::Result<()> {
+        self.cmd(&format!("VAR B4 {layer} {slot} {action}")).map(|_| ())
+    }
 }
 
 fn libc_flags() -> i32 {
@@ -204,11 +271,10 @@ mod tests {
         let ev = PathBuf::from(std::env::var("CCDUO_BALL_EVENT").unwrap());
         let port = find_port(&ev).expect("serial port");
         let c = Config::default();
-        let job = Job {
-            port,
-            layer: c.layer,
-            writes: c.slots.into_iter().zip(c.move_actions).collect(),
-        };
-        write_slots(&job).unwrap();
+        let mut p = Port::open(&port).unwrap();
+        for (slot, action) in c.slots.into_iter().zip(c.move_actions) {
+            assert_eq!(p.get(&c.layer, slot).unwrap(), action);
+            p.set(&c.layer, slot, action).unwrap();
+        }
     }
 }
