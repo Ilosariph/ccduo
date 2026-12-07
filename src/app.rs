@@ -123,7 +123,9 @@ pub struct App {
     click_tick_at: Option<f64>,
     start: Instant,
     config_path: PathBuf,
-    config_mtime: Option<SystemTime>,
+    /// Config identity: (symlink target, mtime). Nix store files all have mtime 1, so a Home
+    /// Manager switch only shows up as a new symlink target.
+    config_mtime: Option<(PathBuf, SystemTime)>,
     pub exit: bool,
 }
 
@@ -134,8 +136,10 @@ pub fn socket_path() -> PathBuf {
         .join("ccduo.sock")
 }
 
-fn mtime(p: &PathBuf) -> Option<SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+fn mtime(p: &PathBuf) -> Option<(PathBuf, SystemTime)> {
+    let target = std::fs::canonicalize(p).ok()?;
+    let m = std::fs::metadata(&target).and_then(|m| m.modified()).ok()?;
+    Some((target, m))
 }
 
 pub fn run(config_path: PathBuf) -> Result<()> {

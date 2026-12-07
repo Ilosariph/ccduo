@@ -81,6 +81,18 @@
                 "uinput"
               ];
             });
+            # NixOS doesn't restart user services on switch: restart ccduo when the running
+            # binary isn't the configured package (runs as each user on activation).
+            system.userActivationScripts.ccduo-restart = lib.mkIf cfg.service ''
+              pid=$(${pkgs.systemd}/bin/systemctl --user show -p MainPID --value ccduo.service 2>/dev/null || true)
+              if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+                running=$(${pkgs.coreutils}/bin/readlink -f /proc/$pid/exe || true)
+                want=$(${pkgs.coreutils}/bin/readlink -f ${lib.getExe cfg.package})
+                if [ "$running" != "$want" ]; then
+                  ${pkgs.systemd}/bin/systemctl --user restart ccduo.service || true
+                fi
+              fi
+            '';
             systemd.user.services.ccduo = lib.mkIf cfg.service {
               description = "ccduo two-mouse daemon";
               partOf = [ "graphical-session.target" ];
