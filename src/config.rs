@@ -160,7 +160,7 @@ impl Profile {
                 (NorthWest, TabLeft),
                 (NorthEast, TabRight),
             ]),
-            1 => gmap(&[(EastEast, WarpFirst), (WestWest, WarpSecond)]),
+            1 => gmap(&[(NorthSouth, SplitMerge), (EastEast, WarpFirst), (WestWest, WarpSecond)]),
             _ => [Action::None; 16],
         };
         Profile {
@@ -403,6 +403,7 @@ mod tests {
         assert_eq!(c.profiles[1].gesture_aim_pct, 600);
         assert_eq!(c.profiles[0].gestures[Gesture::NorthSouth.index()], Action::SplitMerge);
         assert_eq!(c.profiles[1].gestures[Gesture::EastEast.index()], Action::WarpFirst);
+        assert_eq!(c.profiles[1].gestures[Gesture::NorthSouth.index()], Action::SplitMerge);
         assert!(c.profiles[3].gestures.iter().all(|a| *a == Action::None));
     }
 

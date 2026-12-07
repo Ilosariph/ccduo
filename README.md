@@ -105,7 +105,8 @@ Rows are named `<secondary direction>-<primary direction>`. Defaults (merged and
 | west-north | change app | west-south | show desktop (unset on Linux) |
 | south-east / south-west | warp 1st / 2nd | | |
 
-In the split profile, east-east is warp 1st and west-west is warp 2nd. In split-shift every row
+In the split profile, north-south merges again, east-east is warp 1st (merge at the 1st cursor) and
+west-west is warp 2nd (merge at the 2nd). In split-shift every row
 is unset. Thresholds, accumulators and cooldowns are ported 1:1 from upstream (`src/gestures.rs`).
 
 ## Differences from upstream
@@ -116,6 +117,7 @@ is unset. Thresholds, accumulators and cooldowns are ported 1:1 from upstream (`
 - The 2nd cursor uses your cursor theme, mirrored, instead of the bundled image. Theme and size
   come from niri's `cursor { }` config (niri default: "default", 24), else `$XCURSOR_THEME` /
   `$XCURSOR_SIZE`, unless `[ghost] theme/size` are set.
+- north-south also merges in the split profile (upstream: only the warp gestures merge there).
 - Win+Tab and Win+D map to configurable actions: niri IPC, a key combo or a command.
 - The ring/shockwave animations are not implemented yet.
 - Movement uses raw device deltas: compositor pointer acceleration doesn't apply (upstream

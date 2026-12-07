@@ -203,6 +203,7 @@ impl Core {
             return;
         }
         self.split = split;
+        log::info!("{}", if split { "split" } else { "merged" });
         self.profile_switched(now);
         if split {
             self.p_sec = self.p_pri;

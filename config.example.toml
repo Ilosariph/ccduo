@@ -78,6 +78,7 @@ move_secondary_pct = 100
 gesture_aim_pct = 600
 
 [profiles.split.gestures]
+north-south = "split-merge"
 east-east = "warp-first"
 west-west = "warp-second"
 
