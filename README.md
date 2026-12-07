@@ -63,6 +63,7 @@ ccduo ctl toggle-split | split on|off
 ccduo ctl toggle-shift | shift on|off
 ccduo ctl warp-first | warp-second | pin-first | pin-second
 ccduo ctl second-click left|right|middle [down|up]
+ccduo ctl move-to X Y  # move the real cursor (layout coords)
 ccduo ctl resync      # re-learn cursor position (after using an un-grabbed touchpad etc.)
 ccduo ctl reload | status | quit
 ```

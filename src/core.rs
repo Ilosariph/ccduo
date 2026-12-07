@@ -230,6 +230,12 @@ impl Core {
         }
     }
 
+    /// Move the real cursor (primary) to an absolute layout point.
+    pub fn move_to(&mut self, p: (f64, f64)) {
+        let p = self.clamp(self.p_pri, p);
+        self.move_pri(p);
+    }
+
     pub fn pin_first(&mut self) {
         self.pin_pri = Some(self.p_pri);
         self.ring(self.p_pri);

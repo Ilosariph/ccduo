@@ -280,6 +280,10 @@ impl App {
             }
             keep
         });
+        // sctk only reports seats announced after startup via new_seat.
+        if self.seat.is_none() {
+            self.seat = self.seat_state.seats().next();
+        }
         if let Some(seat) = self.seat.clone() {
             for o in &self.outputs {
                 if !self.vpointers.iter().any(|(w, _)| *w == o.output) {
@@ -516,7 +520,10 @@ impl App {
             match c {
                 Cmd::MoveTo(x, y) => {
                     let Some(o) = self.output_at((x, y)).cloned() else { continue };
-                    let Some(vp) = self.vp_for(&o.output).cloned() else { continue };
+                    let Some(vp) = self.vp_for(&o.output).cloned() else {
+                        log::warn!("no virtual pointer for output at ({x}, {y})");
+                        continue;
+                    };
                     let r = o.rect;
                     let lx = ((x - r.0).clamp(0.0, r.2 - 0.01) * ABS_PRECISION) as u32;
                     let ly = ((y - r.1).clamp(0.0, r.3 - 0.01) * ABS_PRECISION) as u32;
@@ -693,6 +700,12 @@ impl App {
                 Some(v) => self.core.set_shift(now, v),
                 None => return "err: expected on|off|toggle".into(),
             },
+            ["move-to", x, y] => {
+                let (Ok(x), Ok(y)) = (x.parse::<f64>(), y.parse::<f64>()) else {
+                    return "err: move-to X Y".into();
+                };
+                self.core.move_to((x, y));
+            }
             ["warp-first"] => self.core.warp_first(now),
             ["warp-second"] => self.core.warp_second(now),
             ["pin-first"] => self.core.pin_first(),
