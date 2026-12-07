@@ -122,6 +122,8 @@ is unset. Thresholds, accumulators and cooldowns are ported 1:1 from upstream (`
 - The ring/shockwave animations are not implemented yet.
 - Movement uses raw device deltas: compositor pointer acceleration (and kernel accel like
   yeetmouse, which a grab bypasses) doesn't apply to grabbed mice (upstream behaves the same).
+  ccduo's own `[accel]` section applies a curve to the grabbed mice (yeetmouse's "jump" mode,
+  same parameter names).
   With `grab_other_mice = false`, other mice stay with the compositor, keep their
   acceleration, and ccduo follows their motion. This is exact with a flat accel profile at
   speed 0. Touchpads aren't followed and desync the tracked position: run `ccduo ctl resync`

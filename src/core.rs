@@ -378,7 +378,13 @@ impl Core {
         self.p_pri = self.clamp(self.p_pri, (self.p_pri.0 + d.0, self.p_pri.1 + d.1));
     }
 
+    #[cfg(test)]
     pub fn on_motion(&mut self, now: f64, role: Role, dx: i32, dy: i32) {
+        self.on_motion_gain(now, role, dx, dy, (1.0, 1.0));
+    }
+
+    /// `gain`: pointer acceleration multipliers (x, y); gestures still see raw counts.
+    pub fn on_motion_gain(&mut self, now: f64, role: Role, dx: i32, dy: i32, gain: (f64, f64)) {
         if dx == 0 && dy == 0 {
             return;
         }
@@ -416,7 +422,7 @@ impl Core {
 
         let p = self.profile();
         let pct = if is_sec { p.move_secondary_pct } else { p.move_primary_pct };
-        let (fx, fy) = (scale(dx, pct), scale(dy, pct));
+        let (fx, fy) = (scale(dx, pct) * gain.0, scale(dy, pct) * gain.1);
 
         if self.split && self.has_secondary {
             if is_sec {

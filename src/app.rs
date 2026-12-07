@@ -1,5 +1,6 @@
 //! Daemon: Wayland client (virtual pointer, ghost overlay, cursor probe) + evdev + IPC.
 
+use crate::accel;
 use crate::config::{self, Config};
 use crate::core::{Btn, Cmd, Core, Role};
 use crate::devices::{self, Batch, Ev, Kind};
@@ -61,6 +62,8 @@ struct DevEntry {
     kind: Kind,
     batch: Batch,
     token: RegistrationToken,
+    /// Previous frame time (s), for accel speed.
+    last_t: f64,
 }
 
 struct GhostSurf {
@@ -110,6 +113,7 @@ pub struct App {
     devices: HashMap<PathBuf, DevEntry>,
     known: HashSet<PathBuf>,
     handle: LoopHandle<'static, App>,
+    accel: Option<accel::Curve>,
     /// Deadline a 2nd-cursor click timer is already scheduled for.
     click_tick_at: Option<f64>,
     start: Instant,
@@ -200,6 +204,7 @@ pub fn run(config_path: PathBuf) -> Result<()> {
         devices: HashMap::new(),
         known: HashSet::new(),
         handle: handle.clone(),
+        accel: None,
         click_tick_at: None,
         start: Instant::now(),
         config_mtime: mtime(&config_path),
@@ -211,6 +216,7 @@ pub fn run(config_path: PathBuf) -> Result<()> {
     event_loop.dispatch(Duration::from_millis(50), &mut app)?;
     event_loop.dispatch(Duration::from_millis(50), &mut app)?;
     app.refresh_outputs();
+    app.refresh_accel();
     app.start_probe();
 
     // Periodic: device hotplug + config reload.
@@ -409,7 +415,7 @@ impl App {
                 }
             };
             log::info!("{} \"{}\" → {:?}", path.display(), info.name, kind);
-            self.devices.insert(path, DevEntry { dev, kind, batch: Batch::default(), token });
+            self.devices.insert(path, DevEntry { dev, kind, batch: Batch::default(), token, last_t: 0.0 });
         }
         self.update_has_secondary();
     }
@@ -467,7 +473,10 @@ impl App {
         };
         for ev in evs {
             match (ev, kind) {
-                (Ev::Frame(b), Kind::Mouse(role)) => self.on_frame(role, b),
+                (Ev::Frame(b), Kind::Mouse(role)) => {
+                    let gain = self.accel_gain(path, &b);
+                    self.on_frame(role, b, gain);
+                }
                 // Moved/clicked natively by the compositor; just keep the position in sync.
                 (Ev::Frame(b), Kind::Follow) => self.core.on_follow(b.dx, b.dy),
                 (Ev::Key(code, v), _) => self.on_hotkey(code, v),
@@ -478,9 +487,33 @@ impl App {
         true
     }
 
-    fn on_frame(&mut self, role: Role, b: Batch) {
+    fn accel_gain(&mut self, path: &PathBuf, b: &Batch) -> (f64, f64) {
+        let Some(entry) = self.devices.get_mut(path) else { return (1.0, 1.0) };
+        let dt_ms = if entry.last_t > 0.0 { (b.time - entry.last_t) * 1000.0 } else { 100.0 };
+        if b.dx != 0 || b.dy != 0 {
+            entry.last_t = b.time;
+        }
+        match &self.accel {
+            Some(c) if b.dx != 0 || b.dy != 0 => c.gain(b.dx, b.dy, dt_ms),
+            _ => (1.0, 1.0),
+        }
+    }
+
+    /// Rebuild the accel curve from config.
+    fn refresh_accel(&mut self) {
+        let p = &self.core.config().accel;
+        if self.accel.as_ref().map(|c| c.params()) == Some(p)
+            || (self.accel.is_none() && p.is_identity())
+        {
+            return;
+        }
+        log::info!("accel: {p:?}");
+        self.accel = (!p.is_identity()).then(|| accel::Curve::new(p.clone()));
+    }
+
+    fn on_frame(&mut self, role: Role, b: Batch, gain: (f64, f64)) {
         let now = self.now();
-        self.core.on_motion(now, role, b.dx, b.dy);
+        self.core.on_motion_gain(now, role, b.dx, b.dy, gain);
         for (code, pressed) in b.buttons {
             self.core.on_button(now, role, code, pressed);
         }
@@ -807,6 +840,7 @@ impl App {
         self.cursor_cache.clear();
         self.ghost = None;
         self.core.set_config(cfg);
+        self.refresh_accel();
         self.drop_all_devices();
         if self.started {
             self.rescan_devices();

@@ -1,5 +1,6 @@
 //! ccduo — two mice, two cursors (Linux/Wayland port of CharaChorder CC-Duo).
 
+mod accel;
 mod app;
 mod config;
 mod core;

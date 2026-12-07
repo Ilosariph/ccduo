@@ -341,6 +341,7 @@ impl Default for Actions {
 pub struct ConfigFile {
     pub devices: Devices,
     pub ghost: Ghost,
+    pub accel: crate::accel::Params,
     pub actions: Actions,
     pub profiles: BTreeMap<String, ProfileOverride>,
 }
@@ -349,6 +350,7 @@ pub struct ConfigFile {
 pub struct Config {
     pub devices: Devices,
     pub ghost: Ghost,
+    pub accel: crate::accel::Params,
     pub actions: Actions,
     pub profiles: [Profile; 4],
 }
@@ -368,7 +370,7 @@ impl Config {
             })?;
             profiles[idx].apply(o)?;
         }
-        Ok(Config { devices: f.devices, ghost: f.ghost, actions: f.actions, profiles })
+        Ok(Config { devices: f.devices, ghost: f.ghost, accel: f.accel, actions: f.actions, profiles })
     }
 
     pub fn load(path: &Path) -> Result<Config> {

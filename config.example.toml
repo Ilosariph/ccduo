@@ -31,6 +31,22 @@ alpha = 200
 # tint = "#dcebff"
 tint = ""
 
+[accel]
+# Pointer acceleration for the mice ccduo grabs (a grab bypasses compositor and kernel accel
+# like yeetmouse). Same math and parameter names as yeetmouse's "jump" mode, so the same
+# numbers feel the same. Speeds are in counts/ms. Gestures always use raw counts.
+mode = "none"          # "none" (constant sensitivity) or "jump"
+sensitivity = 1.0      # final multiplier
+ratio_yx = 1.0         # Y sensitivity relative to X
+pre_scale = 1.0        # applied to counts first (DPI adjust)
+input_cap = 0.0        # max input speed, 0 = none
+output_cap = 0.0       # max multiplier, 0 = none
+offset = 0.0           # subtracted from input speed
+acceleration = 1.0     # jump: multiplier above the midpoint
+midpoint = 1.0         # jump: input speed of the step
+smoothness = 1.0       # jump: step smoothness (yeetmouse "Exponent")
+smoothing = true       # jump: smoothed curve
+
 [actions]
 # Upstream Win+Tab / Win+D. Variants: { niri = '<action json>' }, { keys = "super+d" },
 # { command = "..." }, or "none".

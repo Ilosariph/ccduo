@@ -121,6 +121,8 @@ pub struct Batch {
     pub hwheel: i32,
     pub hwheel_hi: Option<i32>,
     pub buttons: Vec<(u32, bool)>,
+    /// Kernel timestamp of the SYN_REPORT (s since epoch).
+    pub time: f64,
 }
 
 pub enum Ev {
@@ -163,6 +165,11 @@ pub fn read(dev: &mut Device, kind: Kind, batch: &mut Batch) -> std::io::Result<
             (Kind::Mouse(_) | Kind::Follow, EventSummary::Synchronization(_, code, _))
                 if code == evdev::SynchronizationCode::SYN_REPORT =>
             {
+                batch.time = ev
+                    .timestamp()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0);
                 out.push(Ev::Frame(std::mem::take(batch)));
             }
             _ => {}
