@@ -58,6 +58,13 @@ impl<I: Proxy> smithay_client_toolkit::dispatch2::Dispatch2<I, App> for NoEvents
     fn event(&self, _: &mut App, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<App>) {}
 }
 
+#[derive(Default)]
+struct HoldScrollState {
+    travel: f64,
+    v: f64,
+    h: f64,
+}
+
 struct DevEntry {
     dev: Device,
     kind: Kind,
@@ -119,6 +126,9 @@ pub struct App {
     ball_writer: ball::Writer,
     /// Secondary middle button held: (press time, toggled already).
     mid_hold: Option<(f64, bool)>,
+    /// Hold-to-scroll per role (0 primary, 1 secondary): button held, travelled distance,
+    /// sub-unit wheel remainders.
+    hold_scroll: [Option<HoldScrollState>; 2],
     /// Deadline a 2nd-cursor click timer is already scheduled for.
     click_tick_at: Option<f64>,
     start: Instant,
@@ -218,6 +228,7 @@ pub fn run(config_path: PathBuf) -> Result<()> {
         ball_mode: cfg_ball_default,
         ball_writer: ball::Writer::new(),
         mid_hold: None,
+        hold_scroll: [None, None],
         click_tick_at: None,
         start: Instant::now(),
         config_mtime: mtime(&config_path),
@@ -628,9 +639,56 @@ impl App {
         self.accel = (!p.is_identity()).then(|| accel::Curve::new(p.clone()));
     }
 
-    fn on_frame(&mut self, role: Role, b: Batch, gain: (f64, f64)) {
+    /// Hold-to-scroll: while the configured button is held, the device's motion scrolls
+    /// instead of moving. Released without (much) motion → normal click.
+    /// Returns true if this frame's motion was consumed.
+    fn filter_hold_scroll(&mut self, role: Role, b: &mut Batch) -> bool {
+        const CLICK_SLOP: f64 = 3.0;
+        let i = role as usize;
+        let hs = self.core.config().hold_scroll.clone();
+        let Some(code) = hs.button(role) else {
+            self.hold_scroll[i] = None;
+            return false;
+        };
+        let mut out = Vec::with_capacity(b.buttons.len());
+        for (c, pressed) in b.buttons.drain(..) {
+            if c != code {
+                out.push((c, pressed));
+            } else if pressed {
+                self.hold_scroll[i] = Some(HoldScrollState::default());
+            } else if let Some(st) = self.hold_scroll[i].take()
+                && st.travel <= CLICK_SLOP
+            {
+                out.push((code, true));
+                out.push((code, false));
+            }
+        }
+        b.buttons = out;
+        let Some(st) = self.hold_scroll[i].as_mut() else { return false };
+        if b.dx == 0 && b.dy == 0 {
+            return true;
+        }
+        st.travel += (b.dx as f64).hypot(b.dy as f64);
+        let sign = if hs.natural { 1.0 } else { -1.0 };
+        st.v += sign * b.dy as f64 * hs.speed;
+        st.h += -sign * b.dx as f64 * hs.speed;
+        let (v, h) = (st.v.trunc() as i32, st.h.trunc() as i32);
+        st.v -= v as f64;
+        st.h -= h as f64;
+        if v != 0 {
+            self.inj.wheel(false, v);
+        }
+        if h != 0 {
+            self.inj.wheel(true, h);
+        }
+        true
+    }
+
+    fn on_frame(&mut self, role: Role, mut b: Batch, gain: (f64, f64)) {
         let now = self.now();
-        self.core.on_motion_gain(now, role, b.dx, b.dy, gain);
+        if !self.filter_hold_scroll(role, &mut b) {
+            self.core.on_motion_gain(now, role, b.dx, b.dy, gain);
+        }
         for (code, pressed) in b.buttons {
             self.core.on_button(now, role, code, pressed);
         }

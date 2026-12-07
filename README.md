@@ -16,6 +16,7 @@ Two mice, two cursors on Wayland. A Rust port of
   flag pick the active one.
 - **Ball mode** (CharaChorder trackballs): the 2nd ball scrolls by default; hold its middle
   button to switch it to moving a cursor and back (`[ball_mode]`, `ccduo ctl ball-mode`).
+- **Hold to scroll**: hold a button on either mouse and its motion scrolls (`[hold_scroll]`).
 - **F15–F24 hotkeys** as upstream (CCOS inputs), plus `ccduo ctl …` for niri binds and scripts.
 
 ## How it works

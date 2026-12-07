@@ -65,6 +65,14 @@ remap = []
 move_actions = [565, 566, 568, 567]
 scroll_actions = [569, 570, 572, 571]
 
+[hold_scroll]
+# Hold a button and the ball/mouse scrolls instead of moving (cursor stays put). Released
+# without moving → normal click. Button as the device reports it: left|right|middle, "" = off.
+primary = ""
+secondary = ""
+speed = 10.0      # wheel units (1/120 detent) per count
+natural = false   # swap direction
+
 [actions]
 # Upstream Win+Tab / Win+D. Variants: { niri = '<action json>' }, { keys = "super+d" },
 # { command = "..." }, or "none".

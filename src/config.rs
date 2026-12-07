@@ -433,6 +433,35 @@ impl Default for Devices {
     }
 }
 
+/// Hold a mouse button to make that device scroll (libinput-style button scrolling).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HoldScroll {
+    /// Button on the primary / secondary mouse: "left", "right", "middle" or "" (off).
+    pub primary: String,
+    pub secondary: String,
+    /// Wheel units (1/120 detent) per count of movement.
+    pub speed: f64,
+    /// Swap scroll direction.
+    pub natural: bool,
+}
+
+impl Default for HoldScroll {
+    fn default() -> Self {
+        HoldScroll { primary: String::new(), secondary: String::new(), speed: 10.0, natural: false }
+    }
+}
+
+impl HoldScroll {
+    pub fn button(&self, role: crate::core::Role) -> Option<u32> {
+        let s = match role {
+            crate::core::Role::Primary => &self.primary,
+            crate::core::Role::Secondary => &self.secondary,
+        };
+        crate::core::Btn::parse(s).map(|b| b.code())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ghost {
@@ -502,6 +531,7 @@ pub struct ConfigFile {
     pub ghost: Ghost,
     pub accel: crate::accel::Params,
     pub ball_mode: crate::ball::Config,
+    pub hold_scroll: HoldScroll,
     pub actions: Actions,
     pub profiles: BTreeMap<String, ProfileOverride>,
 }
@@ -512,6 +542,7 @@ pub struct Config {
     pub ghost: Ghost,
     pub accel: crate::accel::Params,
     pub ball_mode: crate::ball::Config,
+    pub hold_scroll: HoldScroll,
     pub actions: Actions,
     pub profiles: [Profile; 4],
 }
@@ -531,7 +562,7 @@ impl Config {
             })?;
             profiles[idx].apply(o)?;
         }
-        Ok(Config { devices: f.devices, ghost: f.ghost, accel: f.accel, ball_mode: f.ball_mode, actions: f.actions, profiles })
+        Ok(Config { devices: f.devices, ghost: f.ghost, accel: f.accel, ball_mode: f.ball_mode, hold_scroll: f.hold_scroll, actions: f.actions, profiles })
     }
 
     pub fn load(path: &Path) -> Result<Config> {
